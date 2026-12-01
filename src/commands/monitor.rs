@@ -3,11 +3,11 @@ use std::time::Duration;
 
 use serde::Serialize;
 
+use crate::Context;
 use crate::cli::MonitorArgs;
 use crate::error::{PurgeError, Result};
 use crate::platform::macos::filesystem::statfs;
 use crate::util::bytes::format_bytes;
-use crate::Context;
 
 #[derive(Serialize)]
 struct Sample {
@@ -63,9 +63,11 @@ pub fn run(context: &Context, args: MonitorArgs) -> Result<u8> {
             println!("available {}", format_bytes(sample.available_bytes));
             println!("sampled   {}", sample.timestamp);
             println!();
-            println!("Purge reports available capacity; APFS purgeable and snapshot space are not promised.");
+            println!(
+                "Purge reports available capacity; APFS purgeable and snapshot space are not promised."
+            );
             let _ = std::io::stdout().flush();
-        } else {
+        } else if !context.output.quiet {
             println!(
                 "{} used {} / {} ({:.1}%) available {}",
                 sample.timestamp,

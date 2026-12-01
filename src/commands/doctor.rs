@@ -1,5 +1,6 @@
 use serde::Serialize;
 
+use crate::Context;
 use crate::cli::DoctorArgs;
 use crate::error::{PurgeError, Result};
 use crate::modules::ModuleStatus;
@@ -10,9 +11,8 @@ use crate::platform::macos::permissions::{self, AccessCheck};
 use crate::storage::history::{History, QuarantineStats};
 use crate::util::bytes::format_bytes;
 use crate::util::exec::which;
-use crate::util::output::{terminal_width, Table};
+use crate::util::output::{Table, terminal_width};
 use crate::util::time::format_local_rfc3339;
-use crate::Context;
 
 #[derive(Serialize)]
 struct ToolStatus {
@@ -25,6 +25,8 @@ struct HistoryStatus {
     present: bool,
     integrity: Option<String>,
     pending_operations: u64,
+    pending_quarantine: u64,
+    failed_quarantine: u64,
     quarantine: QuarantineStats,
 }
 
@@ -58,6 +60,8 @@ struct DoctorReport {
     access: Vec<AccessCheck>,
     disk: DiskSummary,
     local_snapshots: usize,
+    ios_backups: usize,
+    rustup_toolchains: Vec<String>,
     history: HistoryStatus,
     modules: Vec<ModuleStatus>,
     tools: Vec<ToolStatus>,
@@ -142,10 +146,28 @@ pub fn run(context: &Context, args: DoctorArgs) -> Result<u8> {
                         "{pending} operation(s) have status 'running'; an earlier process may have been interrupted."
                     ));
                 }
+                let pending_quarantine = history
+                    .list_quarantine(Some(crate::storage::history::QuarantineStatus::Pending))?
+                    .len() as u64;
+                let failed_quarantine = history
+                    .list_quarantine(Some(crate::storage::history::QuarantineStatus::Failed))?
+                    .len() as u64;
+                if pending_quarantine > 0 {
+                    warnings.push(format!(
+                        "{pending_quarantine} quarantine record(s) are pending; running `purge quarantine list` performs safe recovery."
+                    ));
+                }
+                if failed_quarantine > 0 {
+                    warnings.push(format!(
+                        "{failed_quarantine} quarantine record(s) are marked failed; inspect with `purge quarantine list --json`."
+                    ));
+                }
                 HistoryStatus {
                     present: true,
                     integrity: Some(integrity),
                     pending_operations: pending,
+                    pending_quarantine,
+                    failed_quarantine,
                     quarantine: history.quarantine_stats()?,
                 }
             }
@@ -156,6 +178,8 @@ pub fn run(context: &Context, args: DoctorArgs) -> Result<u8> {
                     present: true,
                     integrity: None,
                     pending_operations: 0,
+                    pending_quarantine: 0,
+                    failed_quarantine: 0,
                     quarantine: QuarantineStats {
                         items: 0,
                         logical_bytes: 0,
@@ -174,6 +198,8 @@ pub fn run(context: &Context, args: DoctorArgs) -> Result<u8> {
             present: false,
             integrity: None,
             pending_operations: 0,
+            pending_quarantine: 0,
+            failed_quarantine: 0,
             quarantine: QuarantineStats {
                 items: 0,
                 logical_bytes: 0,
@@ -194,6 +220,20 @@ pub fn run(context: &Context, args: DoctorArgs) -> Result<u8> {
             history_status.quarantine.items,
             format_bytes(history_status.quarantine.allocated_bytes)
         ));
+        if let Some(oldest) = &history_status.quarantine.oldest_created_at
+            && let Ok(created) = chrono::DateTime::parse_from_rfc3339(oldest)
+        {
+            let age = chrono::Utc::now()
+                .signed_duration_since(created.with_timezone(&chrono::Utc))
+                .num_days()
+                .max(0) as u64;
+            if age > context.config.quarantine.retention_days {
+                warnings.push(format!(
+                    "Quarantine is older than the configured {} day retention; review `purge quarantine list` and empty explicitly if appropriate.",
+                    context.config.quarantine.retention_days
+                ));
+            }
+        }
     }
     let last_scan = match crate::commands::common::load_last_scan(&context.paths) {
         Ok(Some(scan)) => Some(LastScanStatus {
@@ -210,6 +250,9 @@ pub fn run(context: &Context, args: DoctorArgs) -> Result<u8> {
         }
     };
     let local_snapshots = apfs::local_snapshots().map_or(0, |snapshots| snapshots.len());
+    let rustup_toolchains = crate::modules::rust::rustup_toolchains(&context.paths.home);
+    let ios_backups = crate::modules::backups::report(&context.paths.home)
+        .map_or(0, |report| report.backups.len());
     let tools = [
         "brew",
         "docker",
@@ -258,6 +301,8 @@ pub fn run(context: &Context, args: DoctorArgs) -> Result<u8> {
             used_percent,
         },
         local_snapshots,
+        ios_backups,
+        rustup_toolchains,
         history: history_status,
         modules,
         tools,
@@ -283,26 +328,25 @@ fn print_doctor(context: &Context, report: &DoctorReport) {
     output.heading("PURGE  /  DOCTOR");
     println!(
         "purge {}  ·  macOS {} ({})  ·  {}  ·  euid {}",
-        report.version,
-        report.os_version,
-        report.architecture,
-        report.hardware_model,
-        report.euid
+        report.version, report.os_version, report.architecture, report.hardware_model, report.euid
     );
     println!(
         "kernel {}  ·  CPU {}  ·  RAM {}",
         report.kernel_version,
         report.cpu,
-        report.memory_bytes.map_or_else(|| "unknown".to_string(), format_bytes)
+        report
+            .memory_bytes
+            .map_or_else(|| "unknown".to_string(), format_bytes)
     );
     println!(
-        "disk {}  ·  used {} / {} ({:.1}%)  ·  available {}  ·  snapshots {}",
+        "disk {}  ·  used {} / {} ({:.1}%)  ·  available {}  ·  snapshots {}  ·  iOS backups {}",
         report.disk.filesystem,
         format_bytes(report.disk.used_bytes),
         format_bytes(report.disk.total_bytes),
         report.disk.used_percent,
         format_bytes(report.disk.available_bytes),
-        report.local_snapshots
+        report.local_snapshots,
+        report.ios_backups
     );
     println!(
         "config {}  ·  {}",
@@ -313,6 +357,12 @@ fn print_doctor(context: &Context, report: &DoctorReport) {
             "using defaults"
         }
     );
+    if !report.rustup_toolchains.is_empty() {
+        println!(
+            "rustup toolchains (informational): {}",
+            report.rustup_toolchains.join(", ")
+        );
+    }
     println!(
         "quarantine {} item(s)  ·  {}  ·  history {}",
         report.history.quarantine.items,

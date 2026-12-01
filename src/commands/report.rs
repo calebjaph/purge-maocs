@@ -1,11 +1,11 @@
 use std::path::Path;
 
+use crate::Context;
 use crate::cli::{ReportArgs, ReportFormat};
 use crate::error::{PurgeError, Result};
-use crate::reporting::{csv, text, ReportBundle};
+use crate::reporting::{ReportBundle, csv, text};
 use crate::storage::history::History;
 use crate::util::fs::atomic_write;
-use crate::Context;
 
 pub fn run(context: &Context, args: ReportArgs) -> Result<u8> {
     let scan = crate::commands::common::load_last_scan(&context.paths)?.ok_or_else(|| {
@@ -29,6 +29,7 @@ pub fn run(context: &Context, args: ReportArgs) -> Result<u8> {
         ReportFormat::Text => text::render(&bundle, include_paths),
     };
     if let Some(output) = args.output {
+        let output = crate::util::path::expand_path_in(&output, &context.paths.home)?;
         validate_output_path(&output, &context.paths.home)?;
         atomic_write(&output, content.as_bytes())?;
         println!(
@@ -53,13 +54,13 @@ fn validate_output_path(path: &Path, home: &Path) -> Result<()> {
             path.display()
         )));
     }
-    if let Some(parent) = path.parent() {
-        if !parent.exists() {
-            return Err(PurgeError::InvalidInput(format!(
-                "report output parent does not exist: {}",
-                parent.display()
-            )));
-        }
+    if let Some(parent) = path.parent()
+        && !parent.exists()
+    {
+        return Err(PurgeError::InvalidInput(format!(
+            "report output parent does not exist: {}",
+            parent.display()
+        )));
     }
     Ok(())
 }

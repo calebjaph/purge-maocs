@@ -21,7 +21,8 @@ pub fn rules(home: &Path, config: &Config) -> Vec<GroupRule> {
             risk: RiskLevel::Review,
             min_age_days: age.max(30),
             confidence: 55,
-            reason: "Gradle dependency and build caches; offline builds may need re-download".into(),
+            reason: "Gradle dependency and build caches; offline builds may need re-download"
+                .into(),
             recommended_action: "Review before removing; Gradle repopulates caches".into(),
             process_checks: vec!["java", "gradle", "GradleDaemon"],
             manifest: None,
@@ -76,7 +77,8 @@ pub fn rules(home: &Path, config: &Config) -> Vec<GroupRule> {
             leftover: false,
         },
     ];
-    for android_studio in existing_child_dirs(&home.join("Library/Caches/Google"), "androidstudio") {
+    for android_studio in existing_child_dirs(&home.join("Library/Caches/Google"), "androidstudio")
+    {
         rules.push(GroupRule {
             id: "android.studio-cache".into(),
             module: "gradle.android".into(),

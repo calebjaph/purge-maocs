@@ -10,7 +10,9 @@ use crate::util::time::{age_days, metadata_modified_rfc3339};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub enum LeftoverAssessment {
-    NotLeftover { reason: String },
+    NotLeftover {
+        reason: String,
+    },
     Leftover {
         confidence: u8,
         evidence: Vec<String>,
@@ -41,10 +43,16 @@ const GENERIC_NAMES: &[&str] = &[
 pub fn rules(home: &Path) -> Vec<GroupRule> {
     let library = home.join("Library");
     let roots = [
-        ("leftovers.application-support", library.join("Application Support")),
+        (
+            "leftovers.application-support",
+            library.join("Application Support"),
+        ),
         ("leftovers.preferences", library.join("Preferences")),
         ("leftovers.containers", library.join("Containers")),
-        ("leftovers.group-containers", library.join("Group Containers")),
+        (
+            "leftovers.group-containers",
+            library.join("Group Containers"),
+        ),
         (
             "leftovers.saved-state",
             library.join("Saved Application State"),
@@ -65,7 +73,8 @@ pub fn rules(home: &Path) -> Vec<GroupRule> {
             min_age_days: 0,
             confidence: 30,
             reason: "Possible leftover from an application that is no longer installed".into(),
-            recommended_action: "Inspect the evidence and quarantine only after confirming the app is gone".into(),
+            recommended_action:
+                "Inspect the evidence and quarantine only after confirming the app is gone".into(),
             process_checks: Vec::new(),
             manifest: None,
             leftover: true,
@@ -121,9 +130,7 @@ pub fn assess(
             };
         }
     };
-    let age = metadata
-        .modified()
-        .map_or(0, |modified| age_days(modified));
+    let age = metadata.modified().map_or(0, age_days);
     let root_kind = unit
         .parent()
         .and_then(Path::file_name)
@@ -155,13 +162,14 @@ pub fn assess(
         "Application Support, Containers, Preferences and Group Containers are never auto-classified as safe".into(),
     ];
 
-    if unit.extension().is_some_and(|extension| extension == "plist")
+    if unit
+        .extension()
+        .is_some_and(|extension| extension == "plist")
         && root_kind == "LaunchAgents"
+        && let Some(note) = inspect_launch_agent(unit, index)
     {
-        if let Some(note) = inspect_launch_agent(unit, index) {
-            confidence = confidence.saturating_add(10);
-            evidence.push(note);
-        }
+        confidence = confidence.saturating_add(10);
+        evidence.push(note);
     }
 
     LeftoverAssessment::Leftover {

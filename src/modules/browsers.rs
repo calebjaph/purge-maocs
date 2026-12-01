@@ -11,7 +11,16 @@ use crate::model::{Category, CleanTarget, RiskLevel};
 pub fn rules(home: &Path, _config: &Config) -> Vec<GroupRule> {
     let cache = home.join("Library/Caches");
     let entries = [
-        ("browser.chrome", "Google/Chrome", vec!["Google Chrome", "Chrome"]),
+        (
+            "browser.chrome",
+            "Google/Chrome",
+            vec!["Google Chrome", "Chrome"],
+        ),
+        (
+            "browser.chrome-alt",
+            "com.google.Chrome",
+            vec!["Google Chrome", "Chrome"],
+        ),
         ("browser.chromium", "Chromium", vec!["Chromium"]),
         (
             "browser.brave",
@@ -19,13 +28,30 @@ pub fn rules(home: &Path, _config: &Config) -> Vec<GroupRule> {
             vec!["Brave Browser", "Brave"],
         ),
         ("browser.edge", "Microsoft Edge", vec!["Microsoft Edge"]),
-        ("browser.edge-legacy", "com.microsoft.edgemac", vec!["Microsoft Edge"]),
+        (
+            "browser.brave-alt",
+            "com.brave.Browser",
+            vec!["Brave Browser", "Brave"],
+        ),
+        (
+            "browser.edge-legacy",
+            "com.microsoft.edgemac",
+            vec!["Microsoft Edge"],
+        ),
         ("browser.firefox", "Firefox", vec!["firefox"]),
         ("browser.safari", "com.apple.Safari", vec!["Safari"]),
         ("browser.arc", "Arc", vec!["Arc"]),
-        ("browser.arc-browser", "company.thebrowser.Browser", vec!["Arc"]),
+        (
+            "browser.arc-browser",
+            "company.thebrowser.Browser",
+            vec!["Arc"],
+        ),
         ("browser.opera", "com.operasoftware.Opera", vec!["Opera"]),
-        ("browser.opera-gx", "com.operasoftware.OperaGX", vec!["Opera"]),
+        (
+            "browser.opera-gx",
+            "com.operasoftware.OperaGX",
+            vec!["Opera"],
+        ),
     ];
     entries
         .into_iter()

@@ -16,10 +16,9 @@ pub fn system_time_to_rfc3339(time: SystemTime) -> String {
 
 #[must_use]
 pub fn metadata_modified_rfc3339(metadata: &std::fs::Metadata) -> String {
-    metadata.modified().map_or_else(
-        |_| "unknown".to_string(),
-        system_time_to_rfc3339,
-    )
+    metadata
+        .modified()
+        .map_or_else(|_| "unknown".to_string(), system_time_to_rfc3339)
 }
 
 #[must_use]

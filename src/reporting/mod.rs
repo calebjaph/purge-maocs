@@ -24,7 +24,9 @@ impl ReportBundle {
         for operation in &operations {
             totals.items = totals.items.saturating_add(operation.items);
             totals.logical_bytes = totals.logical_bytes.saturating_add(operation.logical_bytes);
-            totals.allocated_bytes = totals.allocated_bytes.saturating_add(operation.allocated_bytes);
+            totals.allocated_bytes = totals
+                .allocated_bytes
+                .saturating_add(operation.allocated_bytes);
             totals.quarantined_bytes = totals
                 .quarantined_bytes
                 .saturating_add(operation.quarantined_bytes);
@@ -42,16 +44,20 @@ impl ReportBundle {
             notes: vec![
                 "Purge stores metadata and operation records only, never file contents.".into(),
                 "Logical size is not equal to reclaimable APFS space.".into(),
-                "Quarantine moves do not free space until quarantine is permanently emptied.".into(),
+                "Quarantine moves do not free space until quarantine is permanently emptied."
+                    .into(),
                 "No data leaves this machine.".into(),
             ],
         }
     }
 
-    #[must_use]
     pub fn to_json(&self, include_paths: bool) -> Result<String, serde_json::Error> {
         let value = serde_json::to_value(self)?;
-        let value = if include_paths { value } else { redact_paths(value) };
+        let value = if include_paths {
+            value
+        } else {
+            redact_paths(value)
+        };
         serde_json::to_string_pretty(&value)
     }
 }

@@ -78,10 +78,8 @@ impl TestEnv {
         age_recursive(path, modified, &mut directories);
         for directory in directories.into_iter().rev() {
             let file = std::fs::File::open(&directory).unwrap();
-            file.set_times(
-                std::fs::FileTimes::new().set_modified(modified),
-            )
-            .unwrap();
+            file.set_times(std::fs::FileTimes::new().set_modified(modified))
+                .unwrap();
         }
     }
 
@@ -101,7 +99,9 @@ impl TestEnv {
             log_dir: self.data.join("logs"),
             log_file: self.data.join("logs/purge.log"),
             operation_lock_file: self.data.join("operation.lock"),
-            schedule_plist: self.home.join("Library/LaunchAgents/com.purge-cli.scan.plist"),
+            schedule_plist: self
+                .home
+                .join("Library/LaunchAgents/com.purge-cli.scan.plist"),
         }
     }
 
@@ -109,7 +109,10 @@ impl TestEnv {
         vec![
             ("PURGE_HOME".into(), self.home.as_os_str().to_owned()),
             ("PURGE_DATA_DIR".into(), self.data.as_os_str().to_owned()),
-            ("PURGE_CONFIG_DIR".into(), self.config.as_os_str().to_owned()),
+            (
+                "PURGE_CONFIG_DIR".into(),
+                self.config.as_os_str().to_owned(),
+            ),
             ("NO_COLOR".into(), "1".into()),
         ]
     }

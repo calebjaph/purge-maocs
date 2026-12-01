@@ -93,7 +93,8 @@ pub fn rules(home: &Path, config: &Config) -> Vec<GroupRule> {
             risk: RiskLevel::High,
             min_age_days: age.max(30),
             confidence: 60,
-            reason: "Device support data for older iOS versions; deleting may require a reconnect".into(),
+            reason: "Device support data for older iOS versions; deleting may require a reconnect"
+                .into(),
             recommended_action: "Review; connect devices before removing support data".into(),
             process_checks: vec!["Xcode"],
             manifest: None,

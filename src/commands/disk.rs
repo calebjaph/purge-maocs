@@ -1,11 +1,11 @@
 use std::path::Path;
 
+use crate::Context;
 use crate::cli::DiskArgs;
 use crate::error::{PurgeError, Result};
 use crate::platform::macos::apfs;
 use crate::util::bytes::format_bytes;
-use crate::util::output::{terminal_width, Table};
-use crate::Context;
+use crate::util::output::{Table, terminal_width};
 
 pub fn run(context: &Context, args: DiskArgs) -> Result<u8> {
     let report = apfs::disk_report(Path::new("/"))?;
@@ -40,7 +40,9 @@ pub fn run(context: &Context, args: DiskArgs) -> Result<u8> {
         println!(
             "device {}  ·  FileVault {}  ·  snapshot {}  ·  container free {}",
             volume.device_node.as_deref().unwrap_or("unknown"),
-            volume.filevault.map_or("unknown".to_string(), |value| value.to_string()),
+            volume
+                .filevault
+                .map_or("unknown".to_string(), |value| value.to_string()),
             volume.snapshot.as_deref().unwrap_or("none"),
             volume
                 .apfs_container_free
@@ -62,6 +64,23 @@ pub fn run(context: &Context, args: DiskArgs) -> Result<u8> {
         }
     }
     table.print(terminal_width().min(150));
+    let backups = crate::modules::backups::report(&context.paths.home);
+    println!();
+    output.heading("Local iOS backups (protected, never cleaned)");
+    match backups {
+        Ok(report) if !report.backups.is_empty() => {
+            for backup in &report.backups {
+                println!(
+                    "  {}  ·  {}  ·  {}",
+                    backup.name,
+                    backup.modified,
+                    backup.path.display()
+                );
+            }
+        }
+        Ok(_) => println!("  none"),
+        Err(error) => println!("  unavailable: {error}"),
+    }
     println!();
     output.heading("Local snapshots (informational, never deleted)");
     if report.local_snapshots.is_empty() {

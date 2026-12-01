@@ -32,7 +32,8 @@ pub fn rules(home: &Path, config: &Config) -> Vec<GroupRule> {
             min_age_days: min_age,
             confidence,
             reason: reason.into(),
-            recommended_action: "Quarantine cache data only; never SDKs or user configuration".into(),
+            recommended_action: "Quarantine cache data only; never SDKs or user configuration"
+                .into(),
             process_checks: processes,
             manifest: None,
             leftover: false,

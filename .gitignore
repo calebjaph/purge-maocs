@@ -3,3 +3,6 @@
 *.log
 .cargo/
 /tmp
+/dist
+*.zip
+.DS_Store

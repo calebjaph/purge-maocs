@@ -14,16 +14,14 @@ use serde::{Deserialize, Serialize};
 use crate::config::{Config, Profile};
 use crate::error::Result;
 use crate::model::{CleanTarget, RiskLevel};
-use crate::modules::applications::ApplicationIndex;
 use crate::modules::ModuleStatus;
+use crate::modules::applications::ApplicationIndex;
 use crate::platform::macos::processes::ProcessSnapshot;
 use crate::storage::AppPaths;
 use crate::util::cancel::CancelToken;
 use crate::util::path::display;
 
-use self::classifier::{
-    filter_artifacts, filter_rules, Candidate, RiskSummary,
-};
+use self::classifier::{Candidate, RiskSummary, filter_artifacts, filter_rules};
 use self::scanner::{WalkEntry, WalkEvent, WalkOptions};
 
 pub const SCAN_SCHEMA_VERSION: u32 = 1;
@@ -162,23 +160,28 @@ pub fn run(request: &mut ScanRequest<'_>) -> Result<ScanOutput> {
 
     let mut errors = Vec::new();
     let mut error_count = 0_u64;
-    let stats = scanner::walk(&roots, &walk_options, &request.cancel, |event| match &event {
-        WalkEvent::Entry(entry) => {
-            classifier.observe(entry);
-            (request.progress)(entry);
-        }
-        WalkEvent::Error(error) => {
-            error_count += 1;
-            if errors.len() < 200 {
-                errors.push(ScanIssue {
-                    path: display(&error.path),
-                    message: error.message.clone(),
-                    permission_denied: error.permission_denied,
-                });
+    let stats = scanner::walk(
+        &roots,
+        &walk_options,
+        &request.cancel,
+        |event| match &event {
+            WalkEvent::Entry(entry) => {
+                classifier.observe(entry);
+                (request.progress)(entry);
             }
-        }
-        WalkEvent::Skipped(_) => {}
-    });
+            WalkEvent::Error(error) => {
+                error_count += 1;
+                if errors.len() < 200 {
+                    errors.push(ScanIssue {
+                        path: display(&error.path),
+                        message: error.message.clone(),
+                        permission_denied: error.permission_denied,
+                    });
+                }
+            }
+            WalkEvent::Skipped(_) => {}
+        },
+    );
     if error_count > errors.len() as u64 {
         warnings.push(format!(
             "{} additional filesystem errors were omitted from the report",
@@ -248,6 +251,7 @@ pub fn candidates_for_target(
     candidates
         .iter()
         .filter(|candidate| target.matches(candidate.target))
+        .filter(|candidate| candidate.module != "homebrew.official")
         .filter(|candidate| {
             candidate.risk_level == RiskLevel::Safe
                 || (deep && candidate.risk_level == RiskLevel::Review)
@@ -299,7 +303,10 @@ mod tests {
                 is_dir: false,
             },
         };
-        assert!(candidates_for_target(&[candidate.clone()], CleanTarget::Caches, false).is_empty());
+        assert!(
+            candidates_for_target(std::slice::from_ref(&candidate), CleanTarget::Caches, false)
+                .is_empty()
+        );
         assert_eq!(
             candidates_for_target(&[candidate], CleanTarget::Caches, true).len(),
             1

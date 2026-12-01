@@ -196,8 +196,100 @@ fn cloud_paths_are_protected() {
     std::fs::write(&cloud, b"cloud").unwrap();
     let config = Config::default();
     let policy = SafetyPolicy::new(env.home.clone(), &config);
-    assert!(policy
-        .validate_clean_target(&cloud, &[env.home.join("Library")])
-        .is_err());
+    assert!(
+        policy
+            .validate_clean_target(&cloud, &[env.home.join("Library")])
+            .is_err()
+    );
     assert!(Path::new("/System/Library/CoreServices").exists());
+}
+
+#[test]
+fn interrupted_pending_quarantine_is_recovered() {
+    let env = TestEnv::new("purge-recover-");
+    let cache = old_cache(&env, "com.example.recover");
+    let (candidates, allowed) = scan_caches(&env);
+    let target = candidates
+        .iter()
+        .find(|candidate| candidate.path == cache)
+        .expect("cache candidate")
+        .clone();
+    let outcome = clean(&env, &[target], &allowed);
+    assert_eq!(outcome.quarantined, 1);
+
+    let paths = env.app_paths();
+    let history = purge::storage::History::open(&paths.db_file).unwrap();
+    let record = history
+        .list_quarantine(Some(purge::storage::history::QuarantineStatus::Quarantined))
+        .unwrap()
+        .into_iter()
+        .next()
+        .expect("quarantined record");
+    history
+        .set_quarantine_status(
+            &record.id,
+            purge::storage::history::QuarantineStatus::Pending,
+            Some("simulated interruption"),
+        )
+        .unwrap();
+    let config = Config::default();
+    let policy = SafetyPolicy::new(env.home.clone(), &config);
+    let engine = purge::safety::QuarantineEngine::new(&paths, &history, &policy, &config);
+    assert_eq!(engine.recover_pending().unwrap(), 1);
+    let recovered = history.get_quarantine(&record.id).unwrap().unwrap();
+    assert_eq!(
+        recovered.status,
+        purge::storage::history::QuarantineStatus::Quarantined
+    );
+}
+
+#[test]
+fn cancelled_cleanup_stops_between_atomic_items() {
+    let env = TestEnv::new("purge-cancel-clean-");
+    for index in 0..3 {
+        old_cache(&env, &format!("com.example.cancel{index}"));
+    }
+    let (candidates, allowed) = scan_caches(&env);
+    let mut selected: Vec<_> = candidates
+        .into_iter()
+        .filter(|candidate| {
+            candidate
+                .path
+                .as_os_str()
+                .to_string_lossy()
+                .contains("com.example.cancel")
+        })
+        .collect();
+    selected.sort_by(|left, right| left.path.cmp(&right.path));
+    assert_eq!(selected.len(), 3);
+
+    let config = Config::default();
+    let paths = env.app_paths();
+    let policy = SafetyPolicy::new(env.home.clone(), &config);
+    let cancel = CancelToken::new_local();
+    let cancel_in_callback = cancel.clone();
+    let mut progress = |update: &cleaner::CleanProgress| {
+        if update.index == 2 {
+            cancel_in_callback.cancel();
+        }
+    };
+    let outcome = cleaner::execute(
+        &paths,
+        &config,
+        &policy,
+        &selected,
+        &allowed,
+        &CleanOptions {
+            dry_run: false,
+            permanent: false,
+            deep: false,
+            target_label: Some("test".into()),
+        },
+        &cancel,
+        &mut progress,
+    )
+    .unwrap();
+    assert!(outcome.cancelled);
+    assert_eq!(outcome.cleaned, 1);
+    assert_eq!(outcome.skipped, 2);
 }

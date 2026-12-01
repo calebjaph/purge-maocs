@@ -10,7 +10,7 @@ readme = "README.md"
 repository = "https://github.com/purge-cli/purge"
 keywords = ["macos", "cleanup", "storage", "cli", "apfs"]
 categories = ["command-line-utilities", "filesystem"]
-exclude = [".github/", "benches/", "tests/", "scripts/"]
+exclude = ["dist/"]
 
 [lib]
 name = "purge"

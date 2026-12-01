@@ -1,10 +1,10 @@
+use crate::Context;
 use crate::cli::HistoryArgs;
 use crate::error::{PurgeError, Result};
 use crate::storage::history::History;
 use crate::util::bytes::format_bytes;
-use crate::util::output::{terminal_width, Table};
+use crate::util::output::{Table, terminal_width};
 use crate::util::time::format_local_rfc3339;
-use crate::Context;
 
 pub fn run(context: &Context, args: HistoryArgs) -> Result<u8> {
     let history = if context.paths.db_file.exists() {
@@ -55,9 +55,9 @@ pub fn run(context: &Context, args: HistoryArgs) -> Result<u8> {
     println!();
     println!(
         "{}",
-        context.output.muted(
-            "History records metadata and sizes only; file contents are never stored."
-        )
+        context
+            .output
+            .muted("History records metadata and sizes only; file contents are never stored.")
     );
     Ok(0)
 }

@@ -21,7 +21,8 @@ pub fn report() -> Result<SnapshotReport> {
         notes: vec![
             "Local APFS snapshots are reported for transparency only.".into(),
             "Purge never deletes Time Machine, system, update or recovery snapshots.".into(),
-            "Use macOS System Settings or tmutil manually if you have a specific recovery plan.".into(),
+            "Use macOS System Settings or tmutil manually if you have a specific recovery plan."
+                .into(),
         ],
     })
 }

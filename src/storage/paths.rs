@@ -33,12 +33,15 @@ impl AppPaths {
         if !home.is_absolute() {
             return Err(PurgeError::Config("home directory must be absolute".into()));
         }
-        let config_dir = env_dir("PURGE_CONFIG_DIR")
-            .unwrap_or_else(|| home.join(".config").join("purge"));
-        let data_dir = env_dir("PURGE_DATA_DIR")
-            .unwrap_or_else(|| home.join("Library").join("Application Support").join("Purge"));
-        let quarantine_dir = env_dir("PURGE_QUARANTINE_DIR")
-            .unwrap_or_else(|| data_dir.join("Quarantine"));
+        let config_dir =
+            env_dir("PURGE_CONFIG_DIR").unwrap_or_else(|| home.join(".config").join("purge"));
+        let data_dir = env_dir("PURGE_DATA_DIR").unwrap_or_else(|| {
+            home.join("Library")
+                .join("Application Support")
+                .join("Purge")
+        });
+        let quarantine_dir =
+            env_dir("PURGE_QUARANTINE_DIR").unwrap_or_else(|| data_dir.join("Quarantine"));
         let config_file = config_dir.join("config.toml");
         let db_file = data_dir.join("history.db");
         let last_scan_file = data_dir.join("last_scan.json");

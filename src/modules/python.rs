@@ -65,7 +65,8 @@ pub fn artifacts(_config: &Config) -> Vec<ArtifactRule> {
             min_age_days: 30,
             confidence: 30,
             reason: "Virtual environment; may contain locally modified dependencies".into(),
-            recommended_action: "Review the project before removing; recreate with the lockfile".into(),
+            recommended_action: "Review the project before removing; recreate with the lockfile"
+                .into(),
             process_checks: Vec::new(),
             manifest: Some(ManifestRequirement::UnitOrParentAny {
                 unit_file: "pyvenv.cfg",
@@ -81,7 +82,8 @@ pub fn artifacts(_config: &Config) -> Vec<ArtifactRule> {
             min_age_days: 30,
             confidence: 30,
             reason: "Virtual environment; may contain locally modified dependencies".into(),
-            recommended_action: "Review the project before removing; recreate with the lockfile".into(),
+            recommended_action: "Review the project before removing; recreate with the lockfile"
+                .into(),
             process_checks: Vec::new(),
             manifest: Some(ManifestRequirement::UnitOrParentAny {
                 unit_file: "pyvenv.cfg",

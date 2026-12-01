@@ -5,7 +5,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime};
 
-use crossbeam_channel::{bounded, Receiver, Sender};
+use crossbeam_channel::{Receiver, Sender, TrySendError, bounded};
 
 use crate::model::FileIdentity;
 use crate::util::cancel::CancelToken;
@@ -117,14 +117,15 @@ impl WalkStats {
                     self.files_seen += 1;
                     if entry.duplicate_hardlink {
                         self.hardlink_duplicates += 1;
-                        self.hardlink_saved_bytes =
-                            self.hardlink_saved_bytes.saturating_add(entry.identity.allocated_size);
+                        self.hardlink_saved_bytes = self
+                            .hardlink_saved_bytes
+                            .saturating_add(entry.identity.allocated_size);
                     } else {
                         self.files_counted += 1;
-                        self.logical_bytes =
-                            self.logical_bytes.saturating_add(entry.identity.size);
-                        self.allocated_bytes =
-                            self.allocated_bytes.saturating_add(entry.identity.allocated_size);
+                        self.logical_bytes = self.logical_bytes.saturating_add(entry.identity.size);
+                        self.allocated_bytes = self
+                            .allocated_bytes
+                            .saturating_add(entry.identity.allocated_size);
                         if entry.identity.size > 0
                             && entry.identity.allocated_size.saturating_mul(2) < entry.identity.size
                         {
@@ -248,11 +249,11 @@ where
 
     let mut prepared_roots = Vec::with_capacity(roots.len());
     for (index, root) in roots.iter().enumerate() {
-        if options.refuse_virtual_roots {
-            if let Some(reason) = virtual_root_reason(root) {
-                prepared_roots.push((index, root.clone(), Some(reason)));
-                continue;
-            }
+        if options.refuse_virtual_roots
+            && let Some(reason) = virtual_root_reason(root)
+        {
+            prepared_roots.push((index, root.clone(), Some(reason)));
+            continue;
         }
         prepared_roots.push((index, root.clone(), None));
     }
@@ -310,8 +311,7 @@ where
         let mut cancelled = false;
         let mut sender_handle = None;
         loop {
-            if !stopping && (cancel.is_cancelled() || shared.pending.load(Ordering::SeqCst) == 0)
-            {
+            if !stopping && (cancel.is_cancelled() || shared.pending.load(Ordering::SeqCst) == 0) {
                 stopping = true;
                 cancelled = cancel.is_cancelled();
                 stats.cancelled = cancelled;
@@ -356,12 +356,21 @@ fn worker_loop(
     options: &WalkOptions,
     cancel: &CancelToken,
 ) {
+    let mut local = Vec::new();
     while let Ok(Some(job)) = job_rx.recv() {
         if cancel.is_cancelled() {
             shared.pending.fetch_sub(1, Ordering::SeqCst);
             continue;
         }
-        process_job(&job, result_tx, job_tx, shared, options, cancel);
+        process_job(&job, result_tx, job_tx, shared, options, cancel, &mut local);
+        while let Some(child) = local.pop() {
+            if cancel.is_cancelled() {
+                break;
+            }
+            process_job(
+                &child, result_tx, job_tx, shared, options, cancel, &mut local,
+            );
+        }
         shared.pending.fetch_sub(1, Ordering::SeqCst);
     }
 }
@@ -373,6 +382,7 @@ fn process_job(
     shared: &Shared,
     options: &WalkOptions,
     cancel: &CancelToken,
+    local_overflow: &mut Vec<Job>,
 ) {
     let metadata = match std::fs::symlink_metadata(&job.path) {
         Ok(metadata) => metadata,
@@ -398,7 +408,8 @@ fn process_job(
         return;
     }
     if !job.already_emitted {
-        let duplicate = kind == EntryKind::File && is_hardlink_duplicate(&shared.hardlinks, &identity);
+        let duplicate =
+            kind == EntryKind::File && is_hardlink_duplicate(&shared.hardlinks, &identity);
         let entry = WalkEntry {
             path: job.path.clone(),
             root: job.root.clone(),
@@ -495,7 +506,8 @@ fn process_job(
         };
         let kind = kind_of(&metadata);
         let identity = FileIdentity::from_metadata(&metadata);
-        let duplicate = kind == EntryKind::File && is_hardlink_duplicate(&shared.hardlinks, &identity);
+        let duplicate =
+            kind == EntryKind::File && is_hardlink_duplicate(&shared.hardlinks, &identity);
         let child_entry = WalkEntry {
             path: path.clone(),
             root: job.root.clone(),
@@ -544,9 +556,20 @@ fn process_job(
             is_root: false,
         };
         shared.pending.fetch_add(1, Ordering::SeqCst);
-        if job_tx.send(Some(child_job)).is_err() {
-            shared.pending.fetch_sub(1, Ordering::SeqCst);
-            return;
+        match job_tx.try_send(Some(child_job)) {
+            Ok(()) => {}
+            Err(TrySendError::Full(Some(child_job))) => {
+                // All workers must not block enqueueing into a full bounded
+                // queue: that would deadlock the pool. The worker processes
+                // overflow locally without recursion. The parent's pending
+                // count keeps the walk alive until the local work is done.
+                shared.pending.fetch_sub(1, Ordering::SeqCst);
+                local_overflow.push(child_job);
+            }
+            Err(_) => {
+                shared.pending.fetch_sub(1, Ordering::SeqCst);
+                return;
+            }
         }
     }
 }
@@ -563,10 +586,7 @@ fn kind_of(metadata: &std::fs::Metadata) -> EntryKind {
     }
 }
 
-fn is_hardlink_duplicate(
-    seen: &Mutex<HashSet<(u64, u64)>>,
-    identity: &FileIdentity,
-) -> bool {
+fn is_hardlink_duplicate(seen: &Mutex<HashSet<(u64, u64)>>, identity: &FileIdentity) -> bool {
     if identity.nlink <= 1 {
         return false;
     }
@@ -668,7 +688,13 @@ mod tests {
             })
             .collect();
         assert_eq!(files.len(), 2);
-        assert_eq!(files.iter().filter(|entry| entry.duplicate_hardlink).count(), 1);
+        assert_eq!(
+            files
+                .iter()
+                .filter(|entry| entry.duplicate_hardlink)
+                .count(),
+            1
+        );
         assert_eq!(stats.hardlink_duplicates, 1);
         assert_eq!(stats.logical_bytes, 4096);
     }
@@ -685,10 +711,12 @@ mod tests {
         let (stats, _) = collect(&[root], &WalkOptions::default());
         assert_eq!(stats.files_seen, 0);
         assert_eq!(stats.symlinks_seen, 1);
-        assert!(stats
-            .skipped
-            .get("symlink-not-followed")
-            .is_some_and(|count| *count == 1));
+        assert!(
+            stats
+                .skipped
+                .get("symlink-not-followed")
+                .is_some_and(|count| *count == 1)
+        );
     }
 
     #[test]
@@ -721,12 +749,98 @@ mod tests {
     }
 
     #[test]
+    fn permission_errors_do_not_stop_the_walk() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempfile::Builder::new()
+            .prefix("purge-perm-")
+            .tempdir_in("/private/tmp")
+            .unwrap();
+        let blocked = dir.path().join("blocked");
+        std::fs::create_dir(&blocked).unwrap();
+        std::fs::write(dir.path().join("visible.txt"), b"visible").unwrap();
+        let permissions = std::fs::Permissions::from_mode(0o000);
+        std::fs::set_permissions(&blocked, permissions).unwrap();
+        let (stats, _) = collect(&[dir.path().to_path_buf()], &WalkOptions::default());
+        let result = std::fs::set_permissions(&blocked, std::fs::Permissions::from_mode(0o700));
+        assert!(result.is_ok());
+        assert!(stats.errors >= 1, "expected a permission error");
+        assert!(stats.files_counted >= 1, "walk should continue");
+    }
+
+    #[test]
+    fn sparse_files_are_measured_by_allocated_blocks() {
+        let dir = tempfile::Builder::new()
+            .prefix("purge-sparse-")
+            .tempdir_in("/private/tmp")
+            .unwrap();
+        let sparse = dir.path().join("sparse.bin");
+        let file = std::fs::File::create(&sparse).unwrap();
+        file.set_len(8 * 1024 * 1024).unwrap();
+        drop(file);
+        let (stats, events) = collect(&[dir.path().to_path_buf()], &WalkOptions::default());
+        assert_eq!(stats.logical_bytes, 8 * 1024 * 1024);
+        assert!(stats.allocated_bytes < stats.logical_bytes);
+        assert!(
+            events
+                .iter()
+                .any(|event| matches!(event, WalkEvent::Entry(entry) if entry.path == sparse))
+        );
+    }
+
+    #[test]
+    fn bounded_queue_does_not_deadlock_under_fanout() {
+        let dir = tempfile::Builder::new()
+            .prefix("purge-fanout-")
+            .tempdir_in("/private/tmp")
+            .unwrap();
+        let root = dir.path().join("root");
+        for outer in 0..40 {
+            let path = root.join(format!("outer-{outer}"));
+            for inner in 0..40 {
+                let leaf = path.join(format!("inner-{inner}"));
+                std::fs::create_dir_all(&leaf).unwrap();
+                std::fs::write(leaf.join("file"), b"x").unwrap();
+            }
+        }
+        let options = WalkOptions {
+            threads: 4,
+            queue_capacity: 4,
+            ..WalkOptions::default()
+        };
+        let token = CancelToken::new_local();
+        let started = std::time::Instant::now();
+        let stats = walk(std::slice::from_ref(&root), &options, &token, |_| {});
+        assert!(stats.files_seen >= 1600);
+        assert!(started.elapsed() < std::time::Duration::from_secs(10));
+    }
+
+    #[test]
+    fn virtual_roots_are_refused_without_traversal() {
+        let (stats, events) = collect(
+            &[PathBuf::from("/Volumes"), PathBuf::from("/Network")],
+            &WalkOptions::default(),
+        );
+        assert_eq!(stats.files_seen, 0);
+        assert_eq!(stats.directories_seen, 0);
+        assert_eq!(stats.skipped.get("excluded").copied(), Some(2));
+        assert!(
+            events
+                .iter()
+                .all(|event| matches!(event, WalkEvent::Skipped(_)))
+        );
+    }
+
+    #[test]
     fn dedupes_nested_roots() {
         let roots = vec![
             PathBuf::from("/Users/a/Developer"),
             PathBuf::from("/Users/a/Developer/app"),
             PathBuf::from("/Users/a/Developer"),
         ];
-        assert_eq!(dedupe_roots(&roots), vec![PathBuf::from("/Users/a/Developer")]);
+        assert_eq!(
+            dedupe_roots(&roots),
+            vec![PathBuf::from("/Users/a/Developer")]
+        );
     }
 }

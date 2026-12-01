@@ -30,23 +30,22 @@ impl ApplicationIndex {
             PathBuf::from("/System/Applications"),
             home.join("Applications"),
         ];
-        for path in crate::util::exec::which("mdfind").iter() {
+        if let Some(path) = crate::util::exec::which("mdfind") {
             let output = run_capture(
                 &path.to_string_lossy(),
                 &["kMDItemContentType == com.apple.application-bundle"],
                 Duration::from_secs(4),
                 true,
             );
-            if let Ok(output) = output {
-                if output.success {
-                    for line in output.stdout.lines().map(str::trim) {
-                        if line.ends_with(".app") {
-                            roots.push(PathBuf::from(line));
-                        }
+            if let Ok(output) = output
+                && output.success
+            {
+                for line in output.stdout.lines().map(str::trim) {
+                    if line.ends_with(".app") {
+                        roots.push(PathBuf::from(line));
                     }
                 }
             }
-            break;
         }
         Ok(Self::from_roots(&roots))
     }
@@ -63,10 +62,10 @@ impl ApplicationIndex {
             }
             sources.push(root.display().to_string());
             if root.extension().is_some_and(|extension| extension == "app") {
-                if seen.insert(root.clone()) {
-                    if let Some(app) = read_app(root) {
-                        apps.push(app);
-                    }
+                if seen.insert(root.clone())
+                    && let Some(app) = read_app(root)
+                {
+                    apps.push(app);
                 }
                 continue;
             }
@@ -94,10 +93,10 @@ impl ApplicationIndex {
                     }
                     if file_type.is_dir() {
                         if path.extension().is_some_and(|extension| extension == "app") {
-                            if seen.insert(path.clone()) {
-                                if let Some(app) = read_app(&path) {
-                                    apps.push(app);
-                                }
+                            if seen.insert(path.clone())
+                                && let Some(app) = read_app(&path)
+                            {
+                                apps.push(app);
                             }
                         } else {
                             pending.push((path, depth + 1));
@@ -125,7 +124,7 @@ impl ApplicationIndex {
         for app in &self.apps {
             if let Some(bundle_id) = &app.bundle_id {
                 let bundle_id = bundle_id.to_ascii_lowercase();
-                if variants.iter().any(|variant| *variant == bundle_id) {
+                if variants.contains(&bundle_id) {
                     return Some(app);
                 }
             }
@@ -180,9 +179,10 @@ impl ApplicationIndex {
 
 fn read_app(path: &Path) -> Option<InstalledApp> {
     let info = path.join("Contents").join("Info.plist");
-    let fallback_name = path
-        .file_stem()
-        .map_or_else(|| "Unknown".to_string(), |name| name.to_string_lossy().into_owned());
+    let fallback_name = path.file_stem().map_or_else(
+        || "Unknown".to_string(),
+        |name| name.to_string_lossy().into_owned(),
+    );
     let value = plist::Value::from_file(&info).ok();
     let dict = value.as_ref().and_then(plist::Value::as_dictionary);
     let bundle_id = dict

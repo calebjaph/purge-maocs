@@ -1,0 +1,39 @@
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: test (${{ matrix.target }})
+    runs-on: macos-14
+    strategy:
+      fail-fast: false
+      matrix:
+        target: [aarch64-apple-darwin, x86_64-apple-darwin]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: ${{ matrix.target }}
+      - name: Format
+        if: matrix.target == 'aarch64-apple-darwin'
+        run: cargo fmt --all --check
+      - name: Clippy
+        if: matrix.target == 'aarch64-apple-darwin'
+        run: cargo clippy --all-targets -- -D warnings
+      - name: Tests
+        if: matrix.target == 'aarch64-apple-darwin'
+        run: cargo test --all-targets
+      - name: Build release
+        run: cargo build --release --target ${{ matrix.target }}

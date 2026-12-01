@@ -1,8 +1,8 @@
+use crate::Context;
 use crate::cli::{ConfigArgs, ConfigCommand};
 use crate::config::Config;
 use crate::error::{PurgeError, Result};
 use crate::util::fs::atomic_write;
-use crate::Context;
 
 pub fn run(context: &Context, args: ConfigArgs) -> Result<u8> {
     match args.command.unwrap_or(ConfigCommand::Show) {
@@ -11,7 +11,7 @@ pub fn run(context: &Context, args: ConfigArgs) -> Result<u8> {
             println!("{}", context.paths.config_file.display());
             Ok(0)
         }
-        ConfigCommand::Init { yes } => init(context, yes),
+        ConfigCommand::Init => init(context),
         ConfigCommand::Validate => validate(context),
     }
 }
@@ -30,7 +30,7 @@ fn show(context: &Context) -> Result<u8> {
     Ok(0)
 }
 
-fn init(context: &Context, _yes: bool) -> Result<u8> {
+fn init(context: &Context) -> Result<u8> {
     if context.paths.config_file.exists() {
         return Err(PurgeError::Safety(format!(
             "configuration already exists: {}; Purge never overwrites it",
@@ -45,7 +45,9 @@ fn init(context: &Context, _yes: bool) -> Result<u8> {
 
 fn validate(context: &Context) -> Result<u8> {
     if let Some(error) = &context.config_error {
-        context.output.error(&format!("invalid configuration: {error}"));
+        context
+            .output
+            .error(&format!("invalid configuration: {error}"));
         return Ok(crate::error::exit::USAGE);
     }
     if !context.paths.config_file.exists() {

@@ -15,9 +15,9 @@ pub mod schedule;
 pub mod status;
 pub mod update;
 
+use crate::Context;
 use crate::cli::Command;
 use crate::error::Result;
-use crate::Context;
 
 pub fn dispatch(context: &Context, command: Command) -> Result<u8> {
     match command {

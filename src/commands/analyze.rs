@@ -8,14 +8,16 @@ use std::time::{Duration, Instant};
 use indicatif::{ProgressBar, ProgressStyle};
 use serde::Serialize;
 
+use crate::Context;
 use crate::cli::AnalyzeArgs;
 use crate::engine::scanner::{self, EntryKind, WalkEvent, WalkOptions};
 use crate::error::{PurgeError, Result};
 use crate::util::bytes::format_bytes;
-use crate::util::output::{terminal_width, Table};
+use crate::util::output::{Table, terminal_width};
 use crate::util::path::{display, path_serde};
 use crate::util::time::{format_duration, system_time_to_rfc3339};
-use crate::Context;
+
+type TopFileEntry = (u64, PathBuf, u64, Option<std::time::SystemTime>);
 
 #[derive(Debug, Clone, Serialize)]
 struct TopFile {
@@ -55,9 +57,9 @@ struct AnalyzeReport {
 
 pub fn run(context: &Context, args: AnalyzeArgs) -> Result<u8> {
     let root = args.path.unwrap_or_else(|| context.paths.home.clone());
-    let root = crate::util::path::expand_path(&root)?;
-    let metadata = std::fs::symlink_metadata(&root)
-        .map_err(|error| PurgeError::io(&root, error))?;
+    let root = crate::util::path::expand_path_in(&root, &context.paths.home)?;
+    let metadata =
+        std::fs::symlink_metadata(&root).map_err(|error| PurgeError::io(&root, error))?;
     if metadata.file_type().is_symlink() {
         return Err(PurgeError::Safety(format!(
             "refusing to follow symlink root: {}",
@@ -81,65 +83,66 @@ pub fn run(context: &Context, args: AnalyzeArgs) -> Result<u8> {
         progress.enable_steady_tick(Duration::from_millis(120));
     }
     let started = Instant::now();
-    let mut top_files: BinaryHeap<Reverse<(u64, PathBuf, u64, Option<std::time::SystemTime>)>> =
-        BinaryHeap::new();
+    let mut top_files: BinaryHeap<Reverse<TopFileEntry>> = BinaryHeap::new();
     let mut directories: HashMap<PathBuf, (u64, u64, u64)> = HashMap::new();
     let mut errors = Vec::new();
     let cancel = crate::cancel_token();
     let mut count = 0_u64;
     let options = WalkOptions {
-        threads: context
-            .profile
-            .threads(context.config.scanner.max_threads),
+        threads: context.profile.threads(context.config.scanner.max_threads),
         queue_capacity: context.profile.queue_capacity(),
         include_hidden: true,
         skip_external_volumes: true,
         refuse_virtual_roots: false,
         ..WalkOptions::default()
     };
-    let stats = scanner::walk(&[root.clone()], &options, &cancel, |event| match event {
-        WalkEvent::Entry(entry) => {
-            count += 1;
-            if count % 128 == 0 {
-                progress.set_message(format!("{count} entries · {}", display(&entry.path)));
-            }
-            if let Ok(relative) = entry.path.strip_prefix(&root) {
-                if let Some(component) = relative.components().next() {
-                    if let std::path::Component::Normal(first) = component {
-                        let key = root.join(first);
-                        let aggregate = directories.entry(key).or_insert((0, 0, 0));
-                        if !entry.duplicate_hardlink && entry.kind != EntryKind::Symlink {
-                            aggregate.0 = aggregate.0.saturating_add(entry.identity.allocated_size);
-                            aggregate.1 = aggregate.1.saturating_add(entry.identity.size);
-                        }
-                        aggregate.2 += 1;
-                    }
+    let stats = scanner::walk(
+        std::slice::from_ref(&root),
+        &options,
+        &cancel,
+        |event| match event {
+            WalkEvent::Entry(entry) => {
+                count += 1;
+                if count.is_multiple_of(128) {
+                    progress.set_message(format!("{count} entries · {}", display(&entry.path)));
                 }
-            }
-            if entry.kind == EntryKind::File && !entry.duplicate_hardlink {
-                let record = (
-                    entry.identity.allocated_size,
-                    entry.path.clone(),
-                    entry.identity.size,
-                    entry.modified,
-                );
-                if top_files.len() < args.top {
-                    top_files.push(Reverse(record));
-                } else if let Some(Reverse(minimum)) = top_files.peek() {
-                    if record.0 > minimum.0 {
+                if let Ok(relative) = entry.path.strip_prefix(&root)
+                    && let Some(component) = relative.components().next()
+                    && let std::path::Component::Normal(first) = component
+                {
+                    let key = root.join(first);
+                    let aggregate = directories.entry(key).or_insert((0, 0, 0));
+                    if !entry.duplicate_hardlink && entry.kind != EntryKind::Symlink {
+                        aggregate.0 = aggregate.0.saturating_add(entry.identity.allocated_size);
+                        aggregate.1 = aggregate.1.saturating_add(entry.identity.size);
+                    }
+                    aggregate.2 += 1;
+                }
+                if entry.kind == EntryKind::File && !entry.duplicate_hardlink {
+                    let record = (
+                        entry.identity.allocated_size,
+                        entry.path.clone(),
+                        entry.identity.size,
+                        entry.modified,
+                    );
+                    if top_files.len() < args.top {
+                        top_files.push(Reverse(record));
+                    } else if let Some(Reverse(minimum)) = top_files.peek()
+                        && record.0 > minimum.0
+                    {
                         top_files.pop();
                         top_files.push(Reverse(record));
                     }
                 }
             }
-        }
-        WalkEvent::Error(error) => {
-            if errors.len() < 100 {
-                errors.push(format!("{}: {}", error.path.display(), error.message));
+            WalkEvent::Error(error) => {
+                if errors.len() < 100 {
+                    errors.push(format!("{}: {}", error.path.display(), error.message));
+                }
             }
-        }
-        WalkEvent::Skipped(_) => {}
-    });
+            WalkEvent::Skipped(_) => {}
+        },
+    );
     progress.finish_and_clear();
     let mut top_file_list: Vec<TopFile> = top_files
         .into_iter()
@@ -150,7 +153,7 @@ pub fn run(context: &Context, args: AnalyzeArgs) -> Result<u8> {
             modified: modified.map_or_else(|| "unknown".into(), system_time_to_rfc3339),
         })
         .collect();
-    top_file_list.sort_by(|left, right| right.allocated_size.cmp(&left.allocated_size));
+    top_file_list.sort_by_key(|left| std::cmp::Reverse(left.allocated_size));
     let mut top_directories: Vec<TopDirectory> = directories
         .into_iter()
         .map(|(path, (allocated, logical, entries))| TopDirectory {
@@ -160,7 +163,7 @@ pub fn run(context: &Context, args: AnalyzeArgs) -> Result<u8> {
             entries,
         })
         .collect();
-    top_directories.sort_by(|left, right| right.allocated_size.cmp(&left.allocated_size));
+    top_directories.sort_by_key(|left| std::cmp::Reverse(left.allocated_size));
     top_directories.truncate(args.top);
     let report = AnalyzeReport {
         schema_version: 1,

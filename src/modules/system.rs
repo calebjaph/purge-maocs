@@ -32,9 +32,10 @@ pub fn summary(home: &Path) -> SystemSummary {
             home.join("Library/Logs").display().to_string(),
             "/Library/Logs".to_string(),
         ],
-        temporary_roots: vec![home
-            .join("Library/Caches/TemporaryItems")
-            .display()
-            .to_string()],
+        temporary_roots: vec![
+            home.join("Library/Caches/TemporaryItems")
+                .display()
+                .to_string(),
+        ],
     }
 }

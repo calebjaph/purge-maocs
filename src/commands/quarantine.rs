@@ -1,15 +1,15 @@
 use serde::Serialize;
 
+use crate::Context;
 use crate::cli::{QuarantineArgs, QuarantineCommand};
 use crate::error::{PurgeError, Result};
-use crate::safety::quarantine::QuarantineEngine;
 use crate::safety::SafetyPolicy;
-use crate::storage::history::{History, OperationStatus, OperationTotals};
+use crate::safety::quarantine::QuarantineEngine;
 use crate::storage::OperationLock;
+use crate::storage::history::{History, OperationStatus, OperationTotals};
 use crate::util::bytes::format_bytes;
-use crate::util::output::{confirm_destructive, terminal_width, Table};
+use crate::util::output::{Table, confirm_destructive, terminal_width};
 use crate::util::time::format_local_rfc3339;
-use crate::Context;
 
 #[derive(Serialize)]
 struct InspectView<'a> {
@@ -52,6 +52,9 @@ fn list(context: &Context, json: bool) -> Result<u8> {
         }
         return Ok(0);
     };
+    let policy = SafetyPolicy::new(context.paths.home.clone(), &context.config);
+    let engine = QuarantineEngine::new(&context.paths, &history, &policy, &context.config);
+    let _ = engine.recover_pending();
     let records = history.list_quarantine(None)?;
     if json {
         println!(
@@ -102,6 +105,7 @@ fn inspect(context: &Context, id: &str, json: bool) -> Result<u8> {
     };
     let policy = SafetyPolicy::new(context.paths.home.clone(), &context.config);
     let engine = QuarantineEngine::new(&context.paths, &history, &policy, &context.config);
+    let _ = engine.recover_pending();
     let (record, payload) = engine
         .inspect(id)?
         .ok_or_else(|| PurgeError::NotFound(id.to_string()))?;
@@ -125,7 +129,15 @@ fn inspect(context: &Context, id: &str, json: bool) -> Result<u8> {
     println!("id:            {}", record.id);
     println!("status:        {}", record.status);
     println!("original:      {}", record.original_path);
-    println!("payload:       {} ({})", view.payload_path, if view.payload_exists { "present" } else { "missing" });
+    println!(
+        "payload:       {} ({})",
+        view.payload_path,
+        if view.payload_exists {
+            "present"
+        } else {
+            "missing"
+        }
+    );
     println!("rule:          {}", record.rule_id);
     println!("module:        {}", record.module);
     println!("category:      {}", record.category);
@@ -133,7 +145,10 @@ fn inspect(context: &Context, id: &str, json: bool) -> Result<u8> {
     println!("reason:        {}", record.reason);
     println!("logical:       {}", format_bytes(record.logical_size));
     println!("allocated:     {}", format_bytes(record.allocated_size));
-    println!("created:       {}", format_local_rfc3339(&record.created_at));
+    println!(
+        "created:       {}",
+        format_local_rfc3339(&record.created_at)
+    );
     println!("age:           {} day(s)", view.age_days.unwrap_or(0));
     println!(
         "permissions:   0o{:o}  ·  owner {}:{}  ·  inode {}",
@@ -199,9 +214,9 @@ fn empty(context: &Context, yes: bool, json: bool) -> Result<u8> {
         );
         println!(
             "{}",
-            context
-                .output
-                .muted("Actual freed space may be lower due to APFS clones, compression or snapshots.")
+            context.output.muted(
+                "Actual freed space may be lower due to APFS clones, compression or snapshots."
+            )
         );
     }
     if !yes && !confirm_destructive("Permanently delete everything in quarantine?")? {
@@ -209,9 +224,11 @@ fn empty(context: &Context, yes: bool, json: bool) -> Result<u8> {
         return Ok(130);
     }
     let _lock = OperationLock::acquire(&context.paths.operation_lock_file)?;
+    let _ = history.mark_all_running_interrupted();
     let operation = history.begin_operation("quarantine-empty", None, None)?;
     let policy = SafetyPolicy::new(context.paths.home.clone(), &context.config);
     let engine = QuarantineEngine::new(&context.paths, &history, &policy, &context.config);
+    let _ = engine.recover_pending();
     let report = engine.empty()?;
     let totals = OperationTotals {
         items: report.removed_items,

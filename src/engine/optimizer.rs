@@ -50,11 +50,9 @@ pub fn suggestions(scan: Option<&ScanReport>, disk: Option<&DiskReport>) -> Vec<
                 safe_automation: false,
             });
         }
-        if scan
-            .candidates
-            .iter()
-            .any(|candidate| candidate.risk_level == RiskLevel::Safe && candidate.module.starts_with("browser."))
-        {
+        if scan.candidates.iter().any(|candidate| {
+            candidate.risk_level == RiskLevel::Safe && candidate.module.starts_with("browser.")
+        }) {
             suggestions.push(Suggestion {
                 title: "Browser caches detected".into(),
                 detail: "Quit browsers before cleaning; Purge rechecks open files.".into(),
@@ -62,17 +60,17 @@ pub fn suggestions(scan: Option<&ScanReport>, disk: Option<&DiskReport>) -> Vec<
             });
         }
     }
-    if let Some(disk) = disk {
-        if !disk.local_snapshots.is_empty() {
-            suggestions.push(Suggestion {
-                title: "Local APFS snapshots present".into(),
-                detail: format!(
-                    "{} snapshot(s) are informational. Purge never deletes them.",
-                    disk.local_snapshots.len()
-                ),
-                safe_automation: false,
-            });
-        }
+    if let Some(disk) = disk
+        && !disk.local_snapshots.is_empty()
+    {
+        suggestions.push(Suggestion {
+            title: "Local APFS snapshots present".into(),
+            detail: format!(
+                "{} snapshot(s) are informational. Purge never deletes them.",
+                disk.local_snapshots.len()
+            ),
+            safe_automation: false,
+        });
     }
     suggestions
 }

@@ -45,12 +45,7 @@ pub fn run_capture(
     stdin_null: bool,
 ) -> Result<ExecOutput> {
     let os_args: Vec<std::ffi::OsString> = args.iter().map(std::ffi::OsString::from).collect();
-    run_capture_os(
-        std::ffi::OsStr::new(program),
-        &os_args,
-        timeout,
-        stdin_null,
-    )
+    run_capture_os(std::ffi::OsStr::new(program), &os_args, timeout, stdin_null)
 }
 
 /// OsString variant used for non-UTF-8 paths in safety-critical checks.
@@ -182,9 +177,8 @@ pub fn which(program: &str) -> Option<PathBuf> {
 #[must_use]
 pub fn executable(path: &Path) -> bool {
     use std::os::unix::fs::PermissionsExt;
-    std::fs::metadata(path).is_ok_and(|metadata| {
-        metadata.is_file() && metadata.permissions().mode() & 0o111 != 0
-    })
+    std::fs::metadata(path)
+        .is_ok_and(|metadata| metadata.is_file() && metadata.permissions().mode() & 0o111 != 0)
 }
 
 /// Runs a command and returns its full output, treating a non-zero exit as an error.

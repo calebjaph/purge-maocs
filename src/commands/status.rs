@@ -1,12 +1,12 @@
 use serde::Serialize;
 
+use crate::Context;
 use crate::cli::StatusArgs;
 use crate::error::{PurgeError, Result};
 use crate::platform::macos::filesystem::statfs;
 use crate::storage::history::History;
 use crate::util::bytes::format_bytes;
 use crate::util::time::format_local_rfc3339;
-use crate::Context;
 
 #[derive(Serialize)]
 struct StatusReport {
@@ -24,6 +24,7 @@ struct StatusReport {
     quarantine_allocated_bytes: u64,
     last_scan: Option<LastScanSummary>,
     last_operation: Option<crate::storage::OperationRecord>,
+    suggestions: Vec<crate::engine::optimizer::Suggestion>,
     warnings: Vec<String>,
 }
 
@@ -41,22 +42,23 @@ struct LastScanSummary {
 pub fn run(context: &Context, args: StatusArgs) -> Result<u8> {
     let stats = statfs(std::path::Path::new("/"))?;
     let mut warnings = Vec::new();
-    let last_scan = match crate::commands::common::load_last_scan(&context.paths) {
-        Ok(Some(scan)) => Some(LastScanSummary {
-            generated_at: scan.generated_at,
-            files_scanned: scan.files_scanned,
-            candidates: scan.candidates.len(),
-            safe_items: scan.summary.safe_items,
-            review_items: scan.summary.review_items,
-            safe_allocated_bytes: scan.summary.safe_allocated_bytes,
-            review_allocated_bytes: scan.summary.review_allocated_bytes,
-        }),
-        Ok(None) => None,
+    let scan_report = match crate::commands::common::load_last_scan(&context.paths) {
+        Ok(scan) => scan,
         Err(error) => {
             warnings.push(error.to_string());
             None
         }
     };
+    let last_scan = scan_report.as_ref().map(|scan| LastScanSummary {
+        generated_at: scan.generated_at.clone(),
+        files_scanned: scan.files_scanned,
+        candidates: scan.candidates.len(),
+        safe_items: scan.summary.safe_items,
+        review_items: scan.summary.review_items,
+        safe_allocated_bytes: scan.summary.safe_allocated_bytes,
+        review_allocated_bytes: scan.summary.review_allocated_bytes,
+    });
+    let suggestions = crate::engine::optimizer::suggestions(scan_report.as_ref(), None);
     let (quarantine_items, quarantine_bytes, last_operation) = if context.paths.db_file.exists() {
         match History::open(&context.paths.db_file) {
             Ok(history) => {
@@ -87,6 +89,7 @@ pub fn run(context: &Context, args: StatusArgs) -> Result<u8> {
         quarantine_allocated_bytes: quarantine_bytes,
         last_scan,
         last_operation,
+        suggestions,
         warnings,
     };
     if args.json {
@@ -135,6 +138,12 @@ pub fn run(context: &Context, args: StatusArgs) -> Result<u8> {
             );
         }
         println!("config: {}", report.config_file);
+        if !report.suggestions.is_empty() {
+            println!();
+            for suggestion in &report.suggestions {
+                println!("  · {} — {}", suggestion.title, suggestion.detail);
+            }
+        }
         for warning in &report.warnings {
             context.output.warn(warning);
         }

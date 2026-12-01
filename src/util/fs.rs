@@ -100,6 +100,42 @@ pub fn remove_tree_no_follow(path: &Path) -> Result<u64> {
             path.display()
         )));
     }
+    let root_dev = metadata.dev();
+    ensure_single_device(path, root_dev)?;
+    remove_tree_inner(path, root_dev)
+}
+
+fn ensure_single_device(path: &Path, root_dev: u64) -> Result<()> {
+    let metadata = std::fs::symlink_metadata(path).io_context(path)?;
+    if metadata.dev() != root_dev {
+        return Err(PurgeError::Safety(format!(
+            "refusing to delete across a mount point: {}",
+            path.display()
+        )));
+    }
+    if metadata.is_dir() && !metadata.file_type().is_symlink() {
+        for entry in std::fs::read_dir(path).io_context(path)? {
+            let entry = entry.io_context(path)?;
+            ensure_single_device(&entry.path(), root_dev)?;
+        }
+    }
+    Ok(())
+}
+
+fn remove_tree_inner(path: &Path, root_dev: u64) -> Result<u64> {
+    let metadata = std::fs::symlink_metadata(path).io_context(path)?;
+    if metadata.file_type().is_symlink() {
+        return Err(PurgeError::Safety(format!(
+            "refusing to recursively delete symlink {}",
+            path.display()
+        )));
+    }
+    if metadata.dev() != root_dev {
+        return Err(PurgeError::Safety(format!(
+            "refusing to cross a mount point while deleting: {}",
+            path.display()
+        )));
+    }
     let allocated = metadata.blocks().saturating_mul(512);
     if metadata.is_dir() {
         let mut freed = allocated;
@@ -107,11 +143,17 @@ pub fn remove_tree_no_follow(path: &Path) -> Result<u64> {
             let entry = entry.io_context(path)?;
             let child = entry.path();
             let child_meta = std::fs::symlink_metadata(&child).io_context(&child)?;
+            if child_meta.dev() != root_dev {
+                return Err(PurgeError::Safety(format!(
+                    "refusing to delete across a mount point: {}",
+                    child.display()
+                )));
+            }
             if child_meta.file_type().is_symlink() || !child_meta.is_dir() {
                 std::fs::remove_file(&child).io_context(&child)?;
                 freed = freed.saturating_add(child_meta.blocks().saturating_mul(512));
             } else {
-                freed = freed.saturating_add(remove_tree_no_follow(&child)?);
+                freed = freed.saturating_add(remove_tree_inner(&child, root_dev)?);
             }
         }
         std::fs::remove_dir(path).io_context(path)?;
@@ -128,10 +170,7 @@ pub fn sibling_temp_path(parent: &Path, label: &str) -> PathBuf {
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
         .as_nanos();
-    parent.join(format!(
-        ".{label}.purge-{}-{stamp}.tmp",
-        std::process::id()
-    ))
+    parent.join(format!(".{label}.purge-{}-{stamp}.tmp", std::process::id()))
 }
 
 pub fn copy_permissions(from: &Path, to: &Path) -> Result<()> {

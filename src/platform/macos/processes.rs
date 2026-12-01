@@ -97,22 +97,14 @@ pub fn open_files_under(path: &Path, timeout: Duration) -> OpenFileStatus {
         };
     };
     use std::ffi::OsString;
-    let mut args: Vec<OsString> = ["-nP", "-Fpc"]
-        .into_iter()
-        .map(OsString::from)
-        .collect();
+    let mut args: Vec<OsString> = ["-nP", "-Fpc"].into_iter().map(OsString::from).collect();
     if path.is_dir() {
         args.push(OsString::from("+D"));
     } else {
         args.push(OsString::from("--"));
     }
     args.push(path.as_os_str().to_os_string());
-    let output = match crate::util::exec::run_capture_os(
-        lsof.as_os_str(),
-        &args,
-        timeout,
-        true,
-    ) {
+    let output = match crate::util::exec::run_capture_os(lsof.as_os_str(), &args, timeout, true) {
         Ok(output) => output,
         Err(error) => {
             return OpenFileStatus {
@@ -131,10 +123,10 @@ pub fn open_files_under(path: &Path, timeout: Duration) -> OpenFileStatus {
     }
     let mut processes = Vec::new();
     for line in output.stdout.lines() {
-        if let Some(command) = line.strip_prefix('c') {
-            if !command.is_empty() {
-                processes.push(command.to_string());
-            }
+        if let Some(command) = line.strip_prefix('c')
+            && !command.is_empty()
+        {
+            processes.push(command.to_string());
         }
     }
     // lsof exits 1 when no file is open, which is not an error for this check.

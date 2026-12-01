@@ -219,7 +219,8 @@ pub fn find(
             .paths
             .first()
             .ok_or_else(|| "empty hardlink group".to_string())?;
-        let hash = partial_hash(path, &group.identity, cancel).map_err(|error| format!("{}: {error}", path.display()))?;
+        let hash = partial_hash(path, &group.identity, cancel)
+            .map_err(|error| format!("{}: {error}", path.display()))?;
         Ok(HashedInode {
             inode: index,
             size: group.identity.size,
@@ -268,13 +269,22 @@ pub fn find(
             .paths
             .first()
             .ok_or_else(|| "empty hardlink group".to_string())?;
-        full_hash(path, &group.identity, cancel).map_err(|error| format!("{}: {error}", path.display()))
+        full_hash(path, &group.identity, cancel)
+            .map_err(|error| format!("{}: {error}", path.display()))
     };
     let full_hash_all = |indices: &[usize]| -> Vec<Result<String, String>> {
         if let Some(pool) = &pool {
-            pool.install(|| indices.par_iter().map(|index| full_hash_one(*index)).collect())
+            pool.install(|| {
+                indices
+                    .par_iter()
+                    .map(|index| full_hash_one(*index))
+                    .collect()
+            })
         } else {
-            indices.par_iter().map(|index| full_hash_one(*index)).collect()
+            indices
+                .par_iter()
+                .map(|index| full_hash_one(*index))
+                .collect()
         }
     };
 
@@ -311,19 +321,22 @@ pub fn find(
         indices.sort_by(|left, right| inodes[*left].paths[0].cmp(&inodes[*right].paths[0]));
         let paths: Vec<DuplicatePath> = indices
             .iter()
-            .map(|index| {
+            .filter_map(|index| {
                 let group = &inodes[*index];
-                let (first, rest) = group.paths.split_first().expect("nonempty inode group");
-                DuplicatePath {
+                let (first, rest) = group.paths.split_first()?;
+                Some(DuplicatePath {
                     path: first.clone(),
                     hardlinks: rest.to_vec(),
                     allocated_size: group.identity.allocated_size,
                     modified: group
                         .modified
                         .map_or_else(|| "unknown".into(), system_time_to_rfc3339),
-                }
+                })
             })
             .collect();
+        if paths.len() < 2 {
+            continue;
+        }
         let copies = paths.len() as u64;
         groups.push(DuplicateGroup {
             logical_size: size,
@@ -333,15 +346,12 @@ pub fn find(
             paths,
         });
     }
-    groups.sort_by(|left, right| {
-        right
-            .reclaimable_logical_bytes
-            .cmp(&left.reclaimable_logical_bytes)
-    });
+    groups.sort_by_key(|group| std::cmp::Reverse(group.reclaimable_logical_bytes));
 
     let mut warnings = vec![
         "Duplicate results are advisory. Purge never deletes duplicates automatically.".into(),
-        "APFS clones, compression and sparse files can make logical duplicates share storage.".into(),
+        "APFS clones, compression and sparse files can make logical duplicates share storage."
+            .into(),
     ];
     if !pool.is_some() {
         warnings.push("parallel hashing pool unavailable; used the global rayon pool".into());
@@ -357,7 +367,10 @@ pub fn find(
         schema_version: 1,
         generated_at,
         duration_ms: started.elapsed().as_millis() as u64,
-        roots: roots.iter().map(|path| path.display().to_string()).collect(),
+        roots: roots
+            .iter()
+            .map(|path| path.display().to_string())
+            .collect(),
         min_size: options.min_size,
         files_scanned,
         candidate_inodes: inodes.len() as u64,
@@ -380,11 +393,13 @@ fn duplicate_protected(path: &Path, home: &Path) -> bool {
         || normalized.contains("/library/application support/purge/")
         || normalized.contains("/.git/")
         || normalized.contains("/.trash/")
+        || normalized.contains("/.timemachine/")
     {
         return true;
     }
     for component in path.components() {
         let name = component.as_os_str().to_string_lossy();
+        let lower = name.to_ascii_lowercase();
         if name.ends_with(".app")
             || name.ends_with(".photoslibrary")
             || name.ends_with(".photolibrary")
@@ -393,6 +408,19 @@ fn duplicate_protected(path: &Path, home: &Path) -> bool {
             || name == ".git"
             || name == "MobileSync"
             || name == "Backups.backupdb"
+            || matches!(
+                lower.as_str(),
+                "dropbox"
+                    | "onedrive"
+                    | "google drive"
+                    | "googledrive"
+                    | "box"
+                    | "box sync"
+                    | "pcloud drive"
+                    | "nextcloud"
+                    | "owncloud"
+                    | "icloud drive"
+            )
         {
             return true;
         }
@@ -417,40 +445,78 @@ fn open_verified(path: &Path, expected: &FileIdentity) -> Result<std::fs::File, 
     Ok(file)
 }
 
-fn partial_hash(path: &Path, expected: &FileIdentity, cancel: &CancelToken) -> Result<String, String> {
+thread_local! {
+    static PARTIAL_BUFFER: std::cell::RefCell<Vec<u8>> =
+        const { std::cell::RefCell::new(Vec::new()) };
+    static FULL_BUFFER: std::cell::RefCell<Vec<u8>> =
+        const { std::cell::RefCell::new(Vec::new()) };
+}
+
+fn with_partial_buffer<T>(use_buffer: impl FnOnce(&mut [u8]) -> T) -> T {
+    PARTIAL_BUFFER.with(|slot| {
+        let mut buffer = slot.borrow_mut();
+        if buffer.len() < PARTIAL_BYTES {
+            buffer.resize(PARTIAL_BYTES, 0);
+        }
+        use_buffer(&mut buffer[..PARTIAL_BYTES])
+    })
+}
+
+fn with_full_buffer<T>(use_buffer: impl FnOnce(&mut [u8]) -> T) -> T {
+    FULL_BUFFER.with(|slot| {
+        let mut buffer = slot.borrow_mut();
+        if buffer.len() < HASH_BUFFER {
+            buffer.resize(HASH_BUFFER, 0);
+        }
+        use_buffer(&mut buffer[..HASH_BUFFER])
+    })
+}
+
+fn partial_hash(
+    path: &Path,
+    expected: &FileIdentity,
+    cancel: &CancelToken,
+) -> Result<String, String> {
     let mut file = open_verified(path, expected)?;
     let size = expected.size;
     let mut hasher = blake3::Hasher::new();
-    let mut buffer = vec![0_u8; PARTIAL_BYTES.min(HASH_BUFFER)];
-    if size <= (PARTIAL_BYTES as u64) * 2 {
-        let mut total = 0_u64;
-        while total < size {
-            if cancel.is_cancelled() {
-                return Err("cancelled".into());
+    with_partial_buffer(|buffer| -> Result<(), String> {
+        if size <= (PARTIAL_BYTES as u64) * 2 {
+            let mut total = 0_u64;
+            while total < size {
+                if cancel.is_cancelled() {
+                    return Err("cancelled".into());
+                }
+                let read = file.read(buffer).map_err(|error| error.to_string())?;
+                if read == 0 {
+                    break;
+                }
+                hasher.update(&buffer[..read]);
+                total += read as u64;
             }
-            let read = file.read(&mut buffer).map_err(|error| error.to_string())?;
-            if read == 0 {
-                break;
-            }
+        } else {
+            let read = file.read(buffer).map_err(|error| error.to_string())?;
             hasher.update(&buffer[..read]);
-            total += read as u64;
-        }
-    } else {
-        let read = file.read(&mut buffer).map_err(|error| error.to_string())?;
-        hasher.update(&buffer[..read]);
-        use std::io::{Seek, SeekFrom};
-        file.seek(SeekFrom::Start(size.saturating_sub(PARTIAL_BYTES as u64)))
-            .map_err(|error| error.to_string())?;
-        let mut remaining = PARTIAL_BYTES;
-        while remaining > 0 {
-            let read = file.read(&mut buffer[..remaining]).map_err(|error| error.to_string())?;
-            if read == 0 {
-                break;
+            use std::io::{Seek, SeekFrom};
+            file.seek(SeekFrom::Start(size.saturating_sub(PARTIAL_BYTES as u64)))
+                .map_err(|error| error.to_string())?;
+            let mut remaining = PARTIAL_BYTES;
+            while remaining > 0 {
+                if cancel.is_cancelled() {
+                    return Err("cancelled".into());
+                }
+                let read = file
+                    .read(&mut buffer[..remaining])
+                    .map_err(|error| error.to_string())?;
+                if read == 0 {
+                    break;
+                }
+                hasher.update(&buffer[..read]);
+                remaining -= read;
             }
-            hasher.update(&buffer[..read]);
-            remaining -= read;
         }
-    }
+        Ok(())
+    })?;
     let after = std::fs::symlink_metadata(path).map_err(|error| error.to_string())?;
     if !expected.matches_metadata(&after) {
         return Err("file changed while hashing".into());
@@ -461,17 +527,19 @@ fn partial_hash(path: &Path, expected: &FileIdentity, cancel: &CancelToken) -> R
 fn full_hash(path: &Path, expected: &FileIdentity, cancel: &CancelToken) -> Result<String, String> {
     let mut file = open_verified(path, expected)?;
     let mut hasher = blake3::Hasher::new();
-    let mut buffer = vec![0_u8; HASH_BUFFER];
-    loop {
-        if cancel.is_cancelled() {
-            return Err("cancelled".into());
+    with_full_buffer(|buffer| -> Result<(), String> {
+        loop {
+            if cancel.is_cancelled() {
+                return Err("cancelled".into());
+            }
+            let read = file.read(buffer).map_err(|error| error.to_string())?;
+            if read == 0 {
+                break;
+            }
+            hasher.update(&buffer[..read]);
         }
-        let read = file.read(&mut buffer).map_err(|error| error.to_string())?;
-        if read == 0 {
-            break;
-        }
-        hasher.update(&buffer[..read]);
-    }
+        Ok(())
+    })?;
     let after = std::fs::symlink_metadata(path).map_err(|error| error.to_string())?;
     if !expected.matches_metadata(&after) {
         return Err("file changed while hashing".into());
@@ -517,7 +585,12 @@ mod tests {
         std::fs::write(dir.path().join("a"), b"same content").unwrap();
         std::fs::write(dir.path().join("b"), b"same content").unwrap();
         std::fs::write(dir.path().join("c"), b"other content").unwrap();
-        let report = find(&[dir.path().to_path_buf()], dir.path(), &options(), &CancelToken::new_local());
+        let report = find(
+            &[dir.path().to_path_buf()],
+            dir.path(),
+            &options(),
+            &CancelToken::new_local(),
+        );
         assert_eq!(report.groups.len(), 1);
         assert_eq!(report.groups[0].copies, 2);
         assert_eq!(report.groups[0].paths.len(), 2);
@@ -529,7 +602,12 @@ mod tests {
         let a = dir.path().join("a");
         std::fs::write(&a, b"same content").unwrap();
         std::fs::hard_link(&a, dir.path().join("b")).unwrap();
-        let report = find(&[dir.path().to_path_buf()], dir.path(), &options(), &CancelToken::new_local());
+        let report = find(
+            &[dir.path().to_path_buf()],
+            dir.path(),
+            &options(),
+            &CancelToken::new_local(),
+        );
         assert!(report.groups.is_empty());
         assert_eq!(report.hardlink_paths_deduplicated, 1);
     }
@@ -541,7 +619,12 @@ mod tests {
         std::fs::create_dir_all(&app).unwrap();
         std::fs::write(app.join("a"), b"same").unwrap();
         std::fs::write(app.join("b"), b"same").unwrap();
-        let report = find(&[dir.path().to_path_buf()], dir.path(), &options(), &CancelToken::new_local());
+        let report = find(
+            &[dir.path().to_path_buf()],
+            dir.path(),
+            &options(),
+            &CancelToken::new_local(),
+        );
         assert!(report.groups.is_empty());
         assert!(report.protected_skipped >= 2);
     }

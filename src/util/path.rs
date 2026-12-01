@@ -52,7 +52,24 @@ pub fn decode_path(value: &str) -> Result<PathBuf> {
     Ok(PathBuf::from(OsString::from_vec(decoded)))
 }
 
-/// Expands `~` and makes a path absolute without resolving symlinks.
+/// Expands `~` relative to an explicitly supplied home directory. Used by
+/// commands so test homes and relocated homes behave consistently.
+pub fn expand_path_in(input: &Path, home: &Path) -> Result<PathBuf> {
+    let expanded = if input.as_os_str() == "~" {
+        home.to_path_buf()
+    } else if let Ok(stripped) = input.strip_prefix("~") {
+        home.join(stripped)
+    } else if input.is_absolute() {
+        input.to_path_buf()
+    } else {
+        std::env::current_dir()
+            .map_err(|e| PurgeError::io(".", e))?
+            .join(input)
+    };
+    Ok(normalize_lexically(&expanded))
+}
+
+/// Expands `~` using the process home directory.
 pub fn expand_path(input: &Path) -> Result<PathBuf> {
     let expanded = if input.as_os_str() == "~" {
         dirs::home_dir().ok_or_else(|| PurgeError::Message("home directory not found".into()))?
@@ -133,7 +150,7 @@ pub fn truncate_middle(value: &str, max_chars: usize) -> String {
         return "...".chars().take(max_chars).collect();
     }
     let keep = max_chars - 3;
-    let front = (keep + 1) / 2;
+    let front = keep.div_ceil(2);
     let back = keep - front;
     let prefix: String = value.chars().take(front).collect();
     let suffix: String = value.chars().skip(count - back).collect();
@@ -166,6 +183,7 @@ pub mod path_serde {
 
     use super::{decode_path, encode_path};
 
+    #[allow(clippy::ptr_arg)]
     pub fn serialize<S>(path: &PathBuf, serializer: S) -> Result<S::Ok, S::Error>
     where
         S: Serializer,

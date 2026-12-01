@@ -3,7 +3,7 @@ use std::time::Duration;
 use serde::{Deserialize, Serialize};
 
 use crate::error::{PurgeError, Result};
-use crate::util::exec::{run_capture, which, ExecOutput};
+use crate::util::exec::{ExecOutput, run_capture, which};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct DockerReport {
@@ -13,6 +13,8 @@ pub struct DockerReport {
     pub dangling_images: Vec<String>,
     pub stopped_containers: Vec<String>,
     pub volumes: Vec<String>,
+    pub unused_volumes: Vec<String>,
+    pub networks: Vec<String>,
     pub warnings: Vec<String>,
 }
 
@@ -42,6 +44,8 @@ pub fn inspect() -> DockerReport {
             dangling_images: Vec::new(),
             stopped_containers: Vec::new(),
             volumes: Vec::new(),
+            unused_volumes: Vec::new(),
+            networks: Vec::new(),
             warnings: vec!["Docker CLI not found; module skipped".into()],
         };
     }
@@ -52,6 +56,8 @@ pub fn inspect() -> DockerReport {
         dangling_images: Vec::new(),
         stopped_containers: Vec::new(),
         volumes: Vec::new(),
+        unused_volumes: Vec::new(),
+        networks: Vec::new(),
         warnings: Vec::new(),
     };
     match docker(&["system", "df"], 8) {
@@ -68,25 +74,37 @@ pub fn inspect() -> DockerReport {
         return reports;
     }
     if let Ok(output) = docker(
-        &["image", "ls", "--filter", "dangling=true", "--format", "{{.ID}} {{.Size}}"],
+        &[
+            "image",
+            "ls",
+            "--filter",
+            "dangling=true",
+            "--format",
+            "{{.ID}} {{.Size}}",
+        ],
         10,
-    ) {
-        if output.success {
-            reports.dangling_images = nonempty_lines(&output.stdout);
-        }
+    ) && output.success
+    {
+        reports.dangling_images = nonempty_lines(&output.stdout);
     }
     if let Ok(output) = docker(
-        &["ps", "-a", "--filter", "status=exited", "--format", "{{.ID}} {{.Names}} {{.Status}}"],
+        &[
+            "ps",
+            "-a",
+            "--filter",
+            "status=exited",
+            "--format",
+            "{{.ID}} {{.Names}} {{.Status}}",
+        ],
         10,
-    ) {
-        if output.success {
-            reports.stopped_containers = nonempty_lines(&output.stdout);
-        }
+    ) && output.success
+    {
+        reports.stopped_containers = nonempty_lines(&output.stdout);
     }
-    if let Ok(output) = docker(&["volume", "ls", "--format", "{{.Name}}"], 10) {
-        if output.success {
-            reports.volumes = nonempty_lines(&output.stdout);
-        }
+    if let Ok(output) = docker(&["volume", "ls", "--format", "{{.Name}}"], 10)
+        && output.success
+    {
+        reports.volumes = nonempty_lines(&output.stdout);
     }
     reports
 }
@@ -102,10 +120,7 @@ fn nonempty_lines(text: &str) -> Vec<String> {
 /// Commands are explicit and never include volumes or `system prune -a`.
 #[must_use]
 pub fn cleanup_commands(deep: bool) -> Vec<Vec<&'static str>> {
-    let mut commands = vec![
-        vec!["builder", "prune", "-f"],
-        vec!["image", "prune", "-f"],
-    ];
+    let mut commands = vec![vec!["builder", "prune", "-f"], vec!["image", "prune", "-f"]];
     if deep {
         commands.push(vec!["container", "prune", "-f"]);
     }
@@ -114,7 +129,9 @@ pub fn cleanup_commands(deep: bool) -> Vec<Vec<&'static str>> {
 
 pub fn run_cleanup(deep: bool) -> Result<Vec<ExecOutput>> {
     if !detect() {
-        return Err(PurgeError::Unavailable("Docker CLI is not installed".into()));
+        return Err(PurgeError::Unavailable(
+            "Docker CLI is not installed".into(),
+        ));
     }
     let mut outputs = Vec::new();
     for args in cleanup_commands(deep) {
@@ -131,7 +148,12 @@ mod tests {
     #[test]
     fn never_prunes_volumes_or_all_images() {
         let commands = cleanup_commands(true);
-        let joined = commands.iter().flatten().copied().collect::<Vec<_>>().join(" ");
+        let joined = commands
+            .iter()
+            .flatten()
+            .copied()
+            .collect::<Vec<_>>()
+            .join(" ");
         assert!(!joined.contains("volumes"));
         assert!(!joined.contains("-a"));
         assert!(!joined.contains("system"));

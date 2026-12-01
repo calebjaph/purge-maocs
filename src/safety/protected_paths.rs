@@ -29,8 +29,12 @@ pub fn protected_roots(home: &Path) -> Vec<PathBuf> {
         home.join("Library").join("Keychains"),
         home.join("Library").join("Mobile Documents"),
         home.join("Library").join("CloudStorage"),
-        home.join("Library").join("Application Support").join("MobileSync"),
-        home.join("Library").join("Application Support").join("AddressBook"),
+        home.join("Library")
+            .join("Application Support")
+            .join("MobileSync"),
+        home.join("Library")
+            .join("Application Support")
+            .join("AddressBook"),
         home.join("Library").join("Mail"),
         home.join("Library").join("Messages"),
         home.join("Library").join("Calendars"),
@@ -39,13 +43,32 @@ pub fn protected_roots(home: &Path) -> Vec<PathBuf> {
         home.join("Library").join("Photos"),
         home.join("Library").join("Cookies"),
         home.join("Library").join("Safari"),
-        home.join("Library").join("Containers").join("com.apple.Safari"),
+        home.join("Library")
+            .join("Containers")
+            .join("com.apple.Safari"),
         home.join("Library").join("MobileDevice"),
-        home.join("Library").join("Developer").join("Xcode").join("UserData"),
-        home.join("Library").join("Developer").join("CoreSimulator").join("Devices"),
-        home.join("Library").join("Developer").join("CoreSimulator").join("Profiles").join("Runtimes"),
-        home.join("Library").join("Developer").join("Xcode").join("UserData").join("Provisioning Profiles"),
-        home.join("Library").join("Developer").join("Xcode").join("Archives"),
+        home.join("Library")
+            .join("Developer")
+            .join("Xcode")
+            .join("UserData"),
+        home.join("Library")
+            .join("Developer")
+            .join("CoreSimulator")
+            .join("Devices"),
+        home.join("Library")
+            .join("Developer")
+            .join("CoreSimulator")
+            .join("Profiles")
+            .join("Runtimes"),
+        home.join("Library")
+            .join("Developer")
+            .join("Xcode")
+            .join("UserData")
+            .join("Provisioning Profiles"),
+        home.join("Library")
+            .join("Developer")
+            .join("Xcode")
+            .join("Archives"),
         home.join("Documents"),
         home.join("Desktop"),
         home.join("Pictures"),
@@ -60,8 +83,64 @@ pub fn protected_roots(home: &Path) -> Vec<PathBuf> {
         home.join(".password-store"),
         home.join(".netrc"),
         home.join(".git-credentials"),
+        home.join(".config"),
+        home.join(".Trash"),
+        home.join(".zshrc"),
+        home.join(".zprofile"),
+        home.join(".zshenv"),
+        home.join(".zsh_history"),
+        home.join(".bashrc"),
+        home.join(".bash_profile"),
+        home.join(".bash_history"),
+        home.join(".profile"),
+        home.join(".gitconfig"),
+        home.join(".vimrc"),
+        home.join(".cargo").join("config.toml"),
+        home.join(".cargo").join("credentials.toml"),
         home.join(".docker").join("config.json"),
-        home.join("Library").join("Application Support").join("Purge"),
+        home.join(".npmrc"),
+        home.join(".pypirc"),
+        home.join(".config").join("gcloud"),
+        home.join("Library")
+            .join("Application Support")
+            .join("Purge"),
+        home.join("Backups"),
+        home.join("Library")
+            .join("Application Support")
+            .join("Backups"),
+        home.join(".rustup").join("toolchains"),
+        home.join(".cargo").join("bin"),
+        home.join("Library").join("Android").join("sdk"),
+        home.join(".android").join("avd"),
+        home.join(".vscode").join("extensions"),
+        home.join("Library")
+            .join("Application Support")
+            .join("Code")
+            .join("User"),
+        home.join("Library")
+            .join("Application Support")
+            .join("Cursor")
+            .join("User"),
+        home.join("Library")
+            .join("Application Support")
+            .join("Google")
+            .join("Chrome"),
+        home.join("Library")
+            .join("Application Support")
+            .join("Firefox"),
+        home.join("Library")
+            .join("Application Support")
+            .join("BraveSoftware"),
+        home.join("Library")
+            .join("Application Support")
+            .join("Microsoft Edge"),
+        home.join("Library").join("Application Support").join("Arc"),
+        home.join("Library")
+            .join("Application Support")
+            .join("com.operasoftware.Opera"),
+        home.join("Library")
+            .join("Application Support")
+            .join("Chromium"),
     ];
     for cloud in [
         "Dropbox",
@@ -113,7 +192,10 @@ pub fn protection_reason(path: &Path, home: &Path) -> Option<String> {
     let normalized = normalize_lexically(path);
     for root in protected_roots(home) {
         if normalized == root {
-            return Some(format!("protected system or personal location: {}", root.display()));
+            return Some(format!(
+                "protected system or personal location: {}",
+                root.display()
+            ));
         }
         if normalized.starts_with(&root) {
             // The root `/` would match everything, so it is handled above only.
@@ -131,12 +213,17 @@ pub fn protection_reason(path: &Path, home: &Path) -> Option<String> {
             ));
         }
     }
+    let mut prefix = PathBuf::new();
     for component in normalized.components() {
+        prefix.push(component.as_os_str());
         let name = component.as_os_str().to_string_lossy();
         if name == ".git" {
             return Some("Git repository internals are protected".into());
         }
-        if name.ends_with(".app") {
+        if name.ends_with(".app")
+            && (prefix.join("Contents").join("Info.plist").is_file()
+                || prefix.join("Contents").is_dir())
+        {
             return Some("application bundles and their contents are protected".into());
         }
         if name.ends_with(".photoslibrary")
@@ -144,6 +231,7 @@ pub fn protection_reason(path: &Path, home: &Path) -> Option<String> {
             || name.ends_with(".musiclibrary")
             || name.ends_with(".tvlibrary")
             || name.ends_with(".imovielibrary")
+            || name.ends_with(".backupbundle")
         {
             return Some("media libraries are protected".into());
         }
@@ -196,6 +284,18 @@ mod tests {
         let home = Path::new("/Users/alice");
         assert!(protection_reason(&home.join("Developer/app/.git/objects/x"), home).is_some());
         assert!(protection_reason(&home.join("Developer/app/target/debug"), home).is_none());
+    }
+
+    #[test]
+    fn group_container_named_like_app_is_not_an_app_bundle() {
+        let home = Path::new("/Users/alice");
+        assert!(
+            protection_reason(
+                &home.join("Library/Group Containers/group.is.workflow.my.app"),
+                home
+            )
+            .is_none()
+        );
     }
 
     #[test]

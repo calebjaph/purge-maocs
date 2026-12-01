@@ -7,13 +7,11 @@ use serde::{Deserialize, Serialize};
 use crate::error::{IoContext, PurgeError, Result};
 use crate::storage::AppPaths;
 use crate::util::fs::atomic_write;
-use crate::util::path::{expand_path, normalize_lexically};
+use crate::util::path::normalize_lexically;
 
 pub const CONFIG_VERSION: u32 = 1;
 
-#[derive(
-    Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ValueEnum, Default,
-)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ValueEnum, Default)]
 #[serde(rename_all = "lowercase")]
 pub enum Profile {
     Eco,
@@ -79,7 +77,7 @@ impl FromStr for Profile {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(default)]
+#[serde(default, deny_unknown_fields)]
 pub struct Config {
     pub config_version: u32,
     pub general: GeneralConfig,
@@ -107,7 +105,7 @@ impl Default for Config {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(default)]
+#[serde(default, deny_unknown_fields)]
 pub struct GeneralConfig {
     pub profile: Profile,
     /// Accepted for compatibility but always forced to false. Purge has no telemetry.
@@ -124,7 +122,7 @@ impl Default for GeneralConfig {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(default)]
+#[serde(default, deny_unknown_fields)]
 pub struct ScannerConfig {
     pub max_threads: Option<usize>,
     /// Reserved for compatibility. Symlink following is never enabled for cleaning.
@@ -148,11 +146,10 @@ impl Default for ScannerConfig {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(default)]
+#[serde(default, deny_unknown_fields)]
 pub struct CleanupConfig {
     pub require_confirmation: bool,
     pub minimum_age_days: u64,
-    pub dry_run_by_default: bool,
 }
 
 impl Default for CleanupConfig {
@@ -160,13 +157,12 @@ impl Default for CleanupConfig {
         Self {
             require_confirmation: true,
             minimum_age_days: 7,
-            dry_run_by_default: false,
         }
     }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(default)]
+#[serde(default, deny_unknown_fields)]
 pub struct SafetyConfig {
     pub protect_cloud_storage: bool,
     pub protect_active_applications: bool,
@@ -190,6 +186,7 @@ impl Default for SafetyConfig {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct CustomReviewPath {
     pub path: String,
     pub reason: String,
@@ -202,7 +199,7 @@ const fn default_min_age() -> u64 {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(default)]
+#[serde(default, deny_unknown_fields)]
 pub struct QuarantineConfig {
     pub enabled: bool,
     pub retention_days: u64,
@@ -223,7 +220,7 @@ impl Default for QuarantineConfig {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(default)]
+#[serde(default, deny_unknown_fields)]
 pub struct ModulesConfig {
     pub developer_roots: Vec<String>,
     pub extra_developer_roots: Vec<String>,
@@ -233,7 +230,6 @@ pub struct ModulesConfig {
     pub enable_gradle: bool,
     pub enable_homebrew: bool,
     pub enable_docker: bool,
-    pub large_file_min_bytes: u64,
 }
 
 impl Default for ModulesConfig {
@@ -247,15 +243,13 @@ impl Default for ModulesConfig {
             enable_gradle: true,
             enable_homebrew: true,
             enable_docker: true,
-            large_file_min_bytes: 1024 * 1024 * 1024,
         }
     }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(default)]
+#[serde(default, deny_unknown_fields)]
 pub struct ReportingConfig {
-    pub private_reports: bool,
     pub include_paths: bool,
     pub max_candidates: usize,
 }
@@ -263,7 +257,6 @@ pub struct ReportingConfig {
 impl Default for ReportingConfig {
     fn default() -> Self {
         Self {
-            private_reports: true,
             include_paths: true,
             max_candidates: 5000,
         }
@@ -289,8 +282,9 @@ impl Config {
         let contents = std::fs::read_to_string(&paths.config_file)
             .io_context(&paths.config_file)
             .map_err(|error| PurgeError::Config(error.to_string()))?;
-        let mut config: Self = toml::from_str(&contents)
-            .map_err(|error| PurgeError::Config(format!("{}: {error}", paths.config_file.display())))?;
+        let mut config: Self = toml::from_str(&contents).map_err(|error| {
+            PurgeError::Config(format!("{}: {error}", paths.config_file.display()))
+        })?;
         let warnings = config.enforce_safety_invariants();
         Ok(LoadedConfig {
             config,
@@ -315,11 +309,16 @@ impl Config {
         }
         if self.scanner.follow_symlinks {
             self.scanner.follow_symlinks = false;
-            warnings.push("follow_symlinks is never enabled; scanning and cleaning are link-safe".into());
+            warnings.push(
+                "follow_symlinks is never enabled; scanning and cleaning are link-safe".into(),
+            );
         }
         if self.safety.allow_unknown_paths {
             self.safety.allow_unknown_paths = false;
-            warnings.push("allow_unknown_paths cannot be enabled; unknown paths are never auto-cleaned".into());
+            warnings.push(
+                "allow_unknown_paths cannot be enabled; unknown paths are never auto-cleaned"
+                    .into(),
+            );
         }
         if !self.safety.protect_cloud_storage {
             self.safety.protect_cloud_storage = true;
@@ -335,7 +334,8 @@ impl Config {
         }
         if self.quarantine.automatic_permanent_deletion {
             self.quarantine.automatic_permanent_deletion = false;
-            warnings.push("automatic permanent deletion is not implemented and was forced off".into());
+            warnings
+                .push("automatic permanent deletion is not implemented and was forced off".into());
         }
         if self.cleanup.minimum_age_days == 0 {
             self.cleanup.minimum_age_days = 1;
@@ -398,22 +398,17 @@ impl Config {
             .iter()
             .chain(self.modules.extra_developer_roots.iter());
         for value in configured {
-            if let Ok(path) = expand_path(Path::new(value)) {
-                candidates.push(path);
+            let path = if let Some(stripped) = value.strip_prefix("~/") {
+                home.join(stripped)
+            } else if Path::new(value).is_absolute() {
+                PathBuf::from(value)
             } else {
-                candidates.push(home.join(value));
-            }
+                home.join(value)
+            };
+            candidates.push(normalize_lexically(&path));
         }
         if candidates.is_empty() {
-            for relative in [
-                "Developer",
-                "Projects",
-                "Code",
-                "src",
-                "dev",
-                "workspace",
-                "Documents/GitHub",
-            ] {
+            for relative in ["Developer", "Projects", "Code", "src", "dev", "workspace"] {
                 let path = home.join(relative);
                 if path.is_dir() {
                     candidates.push(path);
@@ -428,7 +423,11 @@ impl Config {
         for path in candidates {
             let normalized = normalize_lexically(&path);
             let exists = normalized.is_dir();
-            if exists && !deduped.iter().any(|existing: &PathBuf| normalized.starts_with(existing)) {
+            if exists
+                && !deduped
+                    .iter()
+                    .any(|existing: &PathBuf| normalized.starts_with(existing))
+            {
                 deduped.retain(|existing: &PathBuf| !existing.starts_with(&normalized));
                 deduped.push(normalized);
             }
@@ -458,7 +457,7 @@ impl Config {
         self.safety
             .custom_review_paths
             .iter()
-            .filter_map(|rule| {
+            .map(|rule| {
                 let path = if let Some(stripped) = rule.path.strip_prefix("~/") {
                     home.join(stripped)
                 } else if Path::new(&rule.path).is_absolute() {
@@ -467,11 +466,11 @@ impl Config {
                     home.join(&rule.path)
                 };
                 let path = normalize_lexically(&path);
-                Some(CustomRuleResolved {
+                CustomRuleResolved {
                     path,
                     reason: rule.reason.clone(),
                     minimum_age_days: rule.minimum_age_days.max(1),
-                })
+                }
             })
             .collect()
     }
@@ -515,6 +514,13 @@ mod tests {
             let threads = profile.threads(Some(100));
             assert!((1..=32).contains(&threads));
         }
+    }
+
+    #[test]
+    fn unknown_configuration_keys_fail_closed() {
+        let result: std::result::Result<Config, toml::de::Error> =
+            toml::from_str("[general]\nnot_a_real_key = true\n");
+        assert!(result.is_err());
     }
 
     #[test]

@@ -30,6 +30,10 @@ impl Write for SharedWriter {
 
 /// Initializes local structured logging. Logging failures never block the CLI.
 pub fn init(path: &std::path::Path) {
+    if std::fs::metadata(path).is_ok_and(|metadata| metadata.len() > 5 * 1024 * 1024) {
+        let rotated = path.with_extension("log.1");
+        let _ = std::fs::rename(path, rotated);
+    }
     let Ok(file) = OpenOptions::new().create(true).append(true).open(path) else {
         return;
     };
@@ -40,8 +44,7 @@ pub fn init(path: &std::path::Path) {
         let writer = writer.clone();
         move || writer.clone()
     };
-    let filter = EnvFilter::try_from_default_env()
-        .unwrap_or_else(|_| EnvFilter::new("purge=info"));
+    let filter = EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("purge=info"));
     let _ = tracing_subscriber::fmt()
         .with_writer(make_writer)
         .with_ansi(false)

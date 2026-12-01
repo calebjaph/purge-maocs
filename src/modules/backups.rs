@@ -3,9 +3,11 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 
 use crate::error::Result;
+use crate::util::path::path_serde;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct IosBackup {
+    #[serde(with = "path_serde")]
     pub path: PathBuf,
     pub name: String,
     pub modified: String,
@@ -13,6 +15,7 @@ pub struct IosBackup {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct BackupReport {
+    #[serde(with = "path_serde")]
     pub backup_root: PathBuf,
     pub backups: Vec<IosBackup>,
     pub notes: Vec<String>,
@@ -39,7 +42,10 @@ pub fn report(home: &Path) -> Result<BackupReport> {
             let modified = std::fs::symlink_metadata(&path)
                 .ok()
                 .and_then(|metadata| metadata.modified().ok())
-                .map_or_else(|| "unknown".into(), crate::util::time::system_time_to_rfc3339);
+                .map_or_else(
+                    || "unknown".into(),
+                    crate::util::time::system_time_to_rfc3339,
+                );
             backups.push(IosBackup {
                 path,
                 name,

@@ -49,14 +49,17 @@ pub fn install(paths: &AppPaths, weekly: bool) -> Result<ScheduleInfo> {
     }
     interval.insert("Hour".into(), Value::Integer(3.into()));
     interval.insert("Minute".into(), Value::Integer(0.into()));
-    dictionary.insert(
-        "StartCalendarInterval".into(),
-        Value::Dictionary(interval),
-    );
+    dictionary.insert("StartCalendarInterval".into(), Value::Dictionary(interval));
     paths.ensure_layout()?;
     dictionary.insert(
         "StandardOutPath".into(),
-        Value::String(paths.log_dir.join("scheduled-scan.log").display().to_string()),
+        Value::String(
+            paths
+                .log_dir
+                .join("scheduled-scan.log")
+                .display()
+                .to_string(),
+        ),
     );
     dictionary.insert(
         "StandardErrorPath".into(),
@@ -129,9 +132,9 @@ pub fn inspect(paths: &AppPaths) -> Result<ScheduleInfo> {
     }
     let value = plist::Value::from_file(&paths.schedule_plist)
         .map_err(|error| PurgeError::Config(format!("invalid LaunchAgent plist: {error}")))?;
-    let dictionary = value.as_dictionary().ok_or_else(|| {
-        PurgeError::Config("LaunchAgent plist is not a dictionary".into())
-    })?;
+    let dictionary = value
+        .as_dictionary()
+        .ok_or_else(|| PurgeError::Config("LaunchAgent plist is not a dictionary".into()))?;
     let arguments = dictionary
         .get("ProgramArguments")
         .and_then(Value::as_array)

@@ -12,15 +12,55 @@ pub fn rules(home: &Path, config: &Config) -> Vec<GroupRule> {
     let age = config.cleanup.minimum_age_days;
     let cache = home.join("Library/Caches");
     let entries = [
-        ("node.npm-cache", home.join(".npm/_cacache"), 84, "npm content-addressed cache"),
+        (
+            "node.npm-cache",
+            home.join(".npm/_cacache"),
+            84,
+            "npm content-addressed cache",
+        ),
         ("node.yarn-cache", cache.join("Yarn"), 82, "Yarn cache"),
-        ("node.yarn-xdg-cache", home.join(".cache/yarn"), 82, "Yarn cache"),
-        ("node.pnpm-store", home.join("Library/pnpm/store"), 82, "pnpm content store"),
-        ("node.pnpm-xdg-store", home.join(".local/share/pnpm/store"), 82, "pnpm content store"),
-        ("node.pnpm-local-store", home.join(".pnpm-store"), 82, "pnpm content store"),
-        ("node.bun-cache", home.join(".bun/install/cache"), 82, "Bun install cache"),
-        ("node.bun-library-cache", cache.join("Bun"), 82, "Bun install cache"),
-        ("node.gyp-cache", cache.join("node-gyp"), 78, "node-gyp headers/cache"),
+        (
+            "node.yarn-xdg-cache",
+            home.join(".cache/yarn"),
+            82,
+            "Yarn cache",
+        ),
+        (
+            "node.pnpm-store",
+            home.join("Library/pnpm/store"),
+            82,
+            "pnpm content store",
+        ),
+        (
+            "node.pnpm-xdg-store",
+            home.join(".local/share/pnpm/store"),
+            82,
+            "pnpm content store",
+        ),
+        (
+            "node.pnpm-local-store",
+            home.join(".pnpm-store"),
+            82,
+            "pnpm content store",
+        ),
+        (
+            "node.bun-cache",
+            home.join(".bun/install/cache"),
+            82,
+            "Bun install cache",
+        ),
+        (
+            "node.bun-library-cache",
+            cache.join("Bun"),
+            82,
+            "Bun install cache",
+        ),
+        (
+            "node.gyp-cache",
+            cache.join("node-gyp"),
+            78,
+            "node-gyp headers/cache",
+        ),
     ];
     entries
         .into_iter()
@@ -54,7 +94,8 @@ pub fn artifacts(_config: &Config) -> Vec<ArtifactRule> {
             min_age_days: 30,
             confidence: 35,
             reason: "Dependency tree for a project; never removed automatically".into(),
-            recommended_action: "Review the project, Git status and lockfile before removing".into(),
+            recommended_action: "Review the project, Git status and lockfile before removing"
+                .into(),
             process_checks: Vec::new(),
             manifest: Some(ManifestRequirement::ParentFile("package.json")),
         },

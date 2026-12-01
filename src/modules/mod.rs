@@ -102,6 +102,10 @@ pub fn all_clean_roots(home: &Path, config: &Config) -> Vec<PathBuf> {
 pub fn internal_scan_exclusions(home: &Path) -> Vec<PathBuf> {
     vec![
         home.join("Library/Application Support/MobileSync"),
+        home.join("Library/Application Support/AddressBook"),
+        home.join("Library/Application Support/CallHistoryDB"),
+        home.join("Library/Application Support/Knowledge"),
+        home.join("Library/Application Support/com.apple.TCC"),
         home.join("Library/Application Support/Purge"),
         home.join("Library/CloudStorage"),
         home.join("Library/Mobile Documents"),

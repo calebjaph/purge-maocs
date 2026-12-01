@@ -3,15 +3,15 @@ use std::time::Duration;
 
 use indicatif::{ProgressBar, ProgressStyle};
 
+use crate::Context;
 use crate::cli::ScanArgs;
 use crate::engine::scanner::WalkEntry;
 use crate::engine::{self, ScanReport, ScanRequest};
 use crate::error::{PurgeError, Result};
 use crate::model::CleanTarget;
 use crate::util::bytes::format_bytes;
-use crate::util::output::{terminal_width, Table};
+use crate::util::output::{Table, terminal_width};
 use crate::util::time::format_duration;
-use crate::Context;
 
 pub fn run(context: &Context, args: ScanArgs) -> Result<u8> {
     if context.config_error.is_some() {
@@ -112,7 +112,7 @@ fn print_report(context: &Context, report: &ScanReport) {
         println!();
         output.heading("Top candidates");
         let mut table = Table::new(&["RISK", "SIZE", "CONF", "MODULE", "PATH"]);
-        for candidate in &report.candidates {
+        for candidate in report.candidates.iter().take(50) {
             table.push(vec![
                 candidate.risk_level.label().to_string(),
                 format_bytes(candidate.allocated_size),
@@ -122,6 +122,12 @@ fn print_report(context: &Context, report: &ScanReport) {
             ]);
         }
         table.print(terminal_width().min(150));
+        if report.candidates.len() > 50 {
+            output.info(&format!(
+                "… and {} more candidate(s); use --json for the complete list.",
+                report.candidates.len() - 50
+            ));
+        }
     }
     if !report.errors.is_empty() {
         println!();

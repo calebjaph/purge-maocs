@@ -7,16 +7,19 @@ use std::time::{Duration, Instant};
 use indicatif::{ProgressBar, ProgressStyle};
 use serde::Serialize;
 
+use crate::Context;
 use crate::cli::{FindArgs, FindCommand};
 use crate::engine::scanner::{self, EntryKind, WalkEvent, WalkOptions};
 use crate::engine::{self, ScanRequest};
 use crate::error::{PurgeError, Result};
 use crate::model::CleanTarget;
 use crate::util::bytes::format_bytes;
-use crate::util::output::{terminal_width, Table};
+use crate::util::output::{Table, terminal_width};
 use crate::util::path::{display, path_serde};
 use crate::util::time::{age_days, format_duration, format_local_rfc3339, system_time_to_rfc3339};
-use crate::Context;
+
+type LargeHeapEntry = (u64, PathBuf, u64, Option<std::time::SystemTime>);
+type StaleHeapEntry = (u64, PathBuf, u64, std::time::SystemTime);
 
 pub fn run(context: &Context, args: FindArgs) -> Result<u8> {
     match args.command {
@@ -33,6 +36,7 @@ pub fn run(context: &Context, args: FindArgs) -> Result<u8> {
             json,
         } => find_duplicates(context, path, min_size, max_files, json),
         FindCommand::Orphaned { limit, json } => find_orphaned(context, limit, json),
+        FindCommand::Incomplete { days, path, json } => find_incomplete(context, days, path, json),
         FindCommand::Stale {
             days,
             path,
@@ -40,9 +44,7 @@ pub fn run(context: &Context, args: FindArgs) -> Result<u8> {
             limit,
             json,
         } => find_stale(context, days, min_size, path, limit, json),
-        FindCommand::Projects { path, depth, json } => {
-            find_projects(context, path, depth, json)
-        }
+        FindCommand::Projects { path, depth, json } => find_projects(context, path, depth, json),
     }
 }
 
@@ -77,48 +79,52 @@ fn find_large(
     let root = validated_root(context, path)?;
     let progress = progress_bar(json || context.output.quiet);
     let started = Instant::now();
-    let mut heap: BinaryHeap<Reverse<(u64, PathBuf, u64, Option<std::time::SystemTime>)>> =
-        BinaryHeap::new();
+    let mut heap: BinaryHeap<Reverse<LargeHeapEntry>> = BinaryHeap::new();
     let mut scanned = 0_u64;
     let mut errors = Vec::new();
     let cancel = crate::cancel_token();
     let options = walk_options(context, None);
-    scanner::walk(&[root.clone()], &options, &cancel, |event| match event {
-        WalkEvent::Entry(entry) => {
-            if entry.kind != EntryKind::File || entry.duplicate_hardlink {
-                return;
-            }
-            scanned += 1;
-            if entry.identity.size < min_size {
-                return;
-            }
-            progress.set_message(format!(
-                "{} · {}",
-                format_bytes(entry.identity.size),
-                display(&entry.path)
-            ));
-            let record = (
-                entry.identity.allocated_size,
-                entry.path.clone(),
-                entry.identity.size,
-                entry.modified,
-            );
-            if heap.len() < limit {
-                heap.push(Reverse(record));
-            } else if let Some(Reverse(minimum)) = heap.peek() {
-                if record.0 > minimum.0 {
+    scanner::walk(
+        std::slice::from_ref(&root),
+        &options,
+        &cancel,
+        |event| match event {
+            WalkEvent::Entry(entry) => {
+                if entry.kind != EntryKind::File || entry.duplicate_hardlink {
+                    return;
+                }
+                scanned += 1;
+                if entry.identity.size < min_size {
+                    return;
+                }
+                progress.set_message(format!(
+                    "{} · {}",
+                    format_bytes(entry.identity.size),
+                    display(&entry.path)
+                ));
+                let record = (
+                    entry.identity.allocated_size,
+                    entry.path.clone(),
+                    entry.identity.size,
+                    entry.modified,
+                );
+                if heap.len() < limit {
+                    heap.push(Reverse(record));
+                } else if let Some(Reverse(minimum)) = heap.peek()
+                    && record.0 > minimum.0
+                {
                     heap.pop();
                     heap.push(Reverse(record));
                 }
             }
-        }
-        WalkEvent::Error(error) => {
-            if errors.len() < 50 {
-                errors.push(format!("{}: {}", error.path.display(), error.message));
+            WalkEvent::Error(error) => {
+                if errors.len() < 50 {
+                    errors.push(format!("{}: {}", error.path.display(), error.message));
+                }
             }
-        }
-        WalkEvent::Skipped(_) => {}
-    });
+            WalkEvent::Skipped(_) => {}
+        },
+    );
     progress.finish_and_clear();
     let mut matches: Vec<LargeFile> = heap
         .into_iter()
@@ -129,7 +135,7 @@ fn find_large(
             modified: modified.map_or_else(|| "unknown".into(), system_time_to_rfc3339),
         })
         .collect();
-    matches.sort_by(|left, right| right.allocated_size.cmp(&left.allocated_size));
+    matches.sort_by_key(|left| std::cmp::Reverse(left.allocated_size));
     let report = LargeReport {
         schema_version: 1,
         generated_at: crate::util::time::now_rfc3339(),
@@ -200,6 +206,64 @@ struct StaleFile {
     age_days: u64,
 }
 
+#[derive(Serialize)]
+struct IncompleteReport {
+    schema_version: u32,
+    generated_at: String,
+    root: String,
+    days: u64,
+    findings: Vec<crate::modules::downloads::DownloadFinding>,
+}
+
+fn find_incomplete(context: &Context, days: u64, path: Option<PathBuf>, json: bool) -> Result<u8> {
+    let root = match path {
+        Some(path) => crate::util::path::expand_path_in(&path, &context.paths.home)?,
+        None => context.paths.home.join("Downloads"),
+    };
+    let findings = crate::modules::downloads::find(&root, days);
+    let report = IncompleteReport {
+        schema_version: 1,
+        generated_at: crate::util::time::now_rfc3339(),
+        root: display(&root),
+        days,
+        findings,
+    };
+    if json {
+        print_json(&report)?;
+    } else if !context.output.quiet {
+        println!();
+        context.output.heading("PURGE  /  INCOMPLETE DOWNLOADS");
+        println!(
+            "{} · older than {} days · {} finding(s)",
+            report.root,
+            report.days,
+            report.findings.len()
+        );
+        let mut table = Table::new(&["KIND", "SIZE", "AGE", "PATH"]);
+        for finding in &report.findings {
+            let kind = match finding.kind {
+                crate::modules::downloads::DownloadKind::Incomplete => "incomplete",
+                crate::modules::downloads::DownloadKind::Installer => "installer",
+            };
+            table.push(vec![
+                kind.to_string(),
+                format_bytes(finding.size),
+                format!("{}d", finding.age_days),
+                display(&finding.path),
+            ]);
+        }
+        table.print(terminal_width().min(150));
+        println!();
+        println!(
+            "{}",
+            context.output.muted(
+                "Read-only. Downloads is a protected personal-data location; Purge never cleans it automatically."
+            )
+        );
+    }
+    Ok(0)
+}
+
 fn find_stale(
     context: &Context,
     days: u64,
@@ -211,46 +275,51 @@ fn find_stale(
     let root = validated_root(context, path)?;
     let progress = progress_bar(json || context.output.quiet);
     let started = Instant::now();
-    let mut heap: BinaryHeap<Reverse<(u64, PathBuf, u64, std::time::SystemTime)>> = BinaryHeap::new();
+    let mut heap: BinaryHeap<Reverse<StaleHeapEntry>> = BinaryHeap::new();
     let mut scanned = 0_u64;
     let mut errors = Vec::new();
     let cancel = crate::cancel_token();
     let options = walk_options(context, None);
-    scanner::walk(&[root.clone()], &options, &cancel, |event| match event {
-        WalkEvent::Entry(entry) => {
-            if entry.kind != EntryKind::File || entry.duplicate_hardlink {
-                return;
-            }
-            scanned += 1;
-            let Some(modified) = entry.modified else {
-                return;
-            };
-            if entry.identity.size < min_size || age_days(modified) < days {
-                return;
-            }
-            progress.set_message(display(&entry.path));
-            let record = (
-                entry.identity.allocated_size,
-                entry.path.clone(),
-                entry.identity.size,
-                modified,
-            );
-            if heap.len() < limit {
-                heap.push(Reverse(record));
-            } else if let Some(Reverse(minimum)) = heap.peek() {
-                if record.0 > minimum.0 {
+    scanner::walk(
+        std::slice::from_ref(&root),
+        &options,
+        &cancel,
+        |event| match event {
+            WalkEvent::Entry(entry) => {
+                if entry.kind != EntryKind::File || entry.duplicate_hardlink {
+                    return;
+                }
+                scanned += 1;
+                let Some(modified) = entry.modified else {
+                    return;
+                };
+                if entry.identity.size < min_size || age_days(modified) < days {
+                    return;
+                }
+                progress.set_message(display(&entry.path));
+                let record = (
+                    entry.identity.allocated_size,
+                    entry.path.clone(),
+                    entry.identity.size,
+                    modified,
+                );
+                if heap.len() < limit {
+                    heap.push(Reverse(record));
+                } else if let Some(Reverse(minimum)) = heap.peek()
+                    && record.0 > minimum.0
+                {
                     heap.pop();
                     heap.push(Reverse(record));
                 }
             }
-        }
-        WalkEvent::Error(error) => {
-            if errors.len() < 50 {
-                errors.push(format!("{}: {}", error.path.display(), error.message));
+            WalkEvent::Error(error) => {
+                if errors.len() < 50 {
+                    errors.push(format!("{}: {}", error.path.display(), error.message));
+                }
             }
-        }
-        WalkEvent::Skipped(_) => {}
-    });
+            WalkEvent::Skipped(_) => {}
+        },
+    );
     progress.finish_and_clear();
     let mut matches: Vec<StaleFile> = heap
         .into_iter()
@@ -262,7 +331,7 @@ fn find_stale(
             age_days: age_days(modified),
         })
         .collect();
-    matches.sort_by(|left, right| right.allocated_size.cmp(&left.allocated_size));
+    matches.sort_by_key(|left| std::cmp::Reverse(left.allocated_size));
     let report = StaleReport {
         schema_version: 1,
         generated_at: crate::util::time::now_rfc3339(),
@@ -299,9 +368,9 @@ fn find_stale(
         println!();
         println!(
             "{}",
-            context.output.muted(
-                "Age alone is not evidence of junk. Purge never auto-cleans stale files."
-            )
+            context
+                .output
+                .muted("Age alone is not evidence of junk. Purge never auto-cleans stale files.")
         );
     }
     Ok(if cancel.is_cancelled() {
@@ -327,9 +396,7 @@ fn find_duplicates(
     let options = crate::modules::duplicates::DuplicateOptions {
         min_size,
         max_files,
-        threads: context
-            .profile
-            .threads(context.config.scanner.max_threads),
+        threads: context.profile.threads(context.config.scanner.max_threads),
     };
     let report = crate::modules::duplicates::find(
         &[root],
@@ -354,7 +421,10 @@ fn find_duplicates(
             .iter()
             .map(|group| group.reclaimable_logical_bytes)
             .sum();
-        println!("potential logical duplication: {}", format_bytes(reclaiming));
+        println!(
+            "potential logical duplication: {}",
+            format_bytes(reclaiming)
+        );
         for group in report.groups.iter().take(50) {
             println!();
             println!(
@@ -384,11 +454,17 @@ fn find_duplicates(
             context.output.warn(error);
         }
     }
-    Ok(if report.errors.iter().any(|error| error.contains("cancelled")) {
-        crate::error::exit::CANCELLED
-    } else {
-        0
-    })
+    Ok(
+        if report
+            .errors
+            .iter()
+            .any(|error| error.contains("cancelled"))
+        {
+            crate::error::exit::CANCELLED
+        } else {
+            0
+        },
+    )
 }
 
 fn find_orphaned(context: &Context, limit: usize, json: bool) -> Result<u8> {
@@ -405,7 +481,7 @@ fn find_orphaned(context: &Context, limit: usize, json: bool) -> Result<u8> {
     };
     let scan = engine::run(&mut request)?;
     let mut candidates = scan.report.candidates;
-    candidates.sort_by(|left, right| right.allocated_size.cmp(&left.allocated_size));
+    candidates.sort_by_key(|left| std::cmp::Reverse(left.allocated_size));
     candidates.truncate(limit);
     if json {
         print_json(&candidates)?;
@@ -460,12 +536,7 @@ struct ProjectsReport {
     errors: Vec<String>,
 }
 
-fn find_projects(
-    context: &Context,
-    path: Option<PathBuf>,
-    depth: usize,
-    json: bool,
-) -> Result<u8> {
+fn find_projects(context: &Context, path: Option<PathBuf>, depth: usize, json: bool) -> Result<u8> {
     let roots = if let Some(path) = path {
         vec![validated_root(context, Some(path))?]
     } else {
@@ -504,39 +575,44 @@ fn find_projects(
     let mut projects: HashMap<PathBuf, ProjectFinding> = HashMap::new();
     let mut errors = Vec::new();
     let progress = progress_bar(json || context.output.quiet);
-    scanner::walk(&roots, &options, &crate::cancel_token(), |event| match event {
-        WalkEvent::Entry(entry) => {
-            if entry.kind != EntryKind::Directory {
-                return;
+    scanner::walk(
+        &roots,
+        &options,
+        &crate::cancel_token(),
+        |event| match event {
+            WalkEvent::Entry(entry) => {
+                if entry.kind != EntryKind::Directory {
+                    return;
+                }
+                let detection = detect_project(&entry.path);
+                if detection.kinds.is_empty() {
+                    return;
+                }
+                progress.set_message(display(&entry.path));
+                let modified = std::fs::symlink_metadata(&entry.path)
+                    .ok()
+                    .and_then(|metadata| metadata.modified().ok())
+                    .map_or_else(|| "unknown".into(), system_time_to_rfc3339);
+                projects.insert(
+                    entry.path.clone(),
+                    ProjectFinding {
+                        path: entry.path.clone(),
+                        kinds: detection.kinds,
+                        markers: detection.markers,
+                        git: detection.git,
+                        artifacts: detection.artifacts,
+                        modified,
+                    },
+                );
             }
-            let detection = detect_project(&entry.path);
-            if detection.kinds.is_empty() {
-                return;
+            WalkEvent::Error(error) => {
+                if errors.len() < 50 {
+                    errors.push(format!("{}: {}", error.path.display(), error.message));
+                }
             }
-            progress.set_message(display(&entry.path));
-            let modified = std::fs::symlink_metadata(&entry.path)
-                .ok()
-                .and_then(|metadata| metadata.modified().ok())
-                .map_or_else(|| "unknown".into(), system_time_to_rfc3339);
-            projects.insert(
-                entry.path.clone(),
-                ProjectFinding {
-                    path: entry.path.clone(),
-                    kinds: detection.kinds,
-                    markers: detection.markers,
-                    git: detection.git,
-                    artifacts: detection.artifacts,
-                    modified,
-                },
-            );
-        }
-        WalkEvent::Error(error) => {
-            if errors.len() < 50 {
-                errors.push(format!("{}: {}", error.path.display(), error.message));
-            }
-        }
-        WalkEvent::Skipped(_) => {}
-    });
+            WalkEvent::Skipped(_) => {}
+        },
+    );
     progress.finish_and_clear();
     let mut projects: Vec<ProjectFinding> = projects.into_values().collect();
     projects.sort_by(|left, right| left.path.cmp(&right.path));
@@ -610,17 +686,33 @@ fn detect_project(path: &Path) -> ProjectDetection {
     }
     let projects: Vec<&str> = ["project.pbxproj", "contents.xcworkspacedata"]
         .into_iter()
-        .filter(|marker| path.join(marker).exists() || path.extension().is_some_and(|ext| ext == "xcodeproj" || ext == "xcworkspace"))
+        .filter(|marker| {
+            path.join(marker).exists()
+                || path
+                    .extension()
+                    .is_some_and(|ext| ext == "xcodeproj" || ext == "xcworkspace")
+        })
         .collect();
     if !projects.is_empty() {
         kinds.push("Xcode".into());
     }
     let git = path.join(".git").exists();
-    let artifacts = ["node_modules", "target", ".venv", "venv", "build", "dist", "Pods", ".next", ".gradle", ".dart_tool"]
-        .into_iter()
-        .filter(|artifact| path.join(artifact).exists())
-        .map(ToString::to_string)
-        .collect();
+    let artifacts = [
+        "node_modules",
+        "target",
+        ".venv",
+        "venv",
+        "build",
+        "dist",
+        "Pods",
+        ".next",
+        ".gradle",
+        ".dart_tool",
+    ]
+    .into_iter()
+    .filter(|artifact| path.join(artifact).exists())
+    .map(ToString::to_string)
+    .collect();
     ProjectDetection {
         kinds,
         markers: found_markers,
@@ -631,9 +723,9 @@ fn detect_project(path: &Path) -> ProjectDetection {
 
 fn validated_root(context: &Context, path: Option<PathBuf>) -> Result<PathBuf> {
     let root = path.unwrap_or_else(|| context.paths.home.clone());
-    let root = crate::util::path::expand_path(&root)?;
-    let metadata = std::fs::symlink_metadata(&root)
-        .map_err(|error| PurgeError::io(&root, error))?;
+    let root = crate::util::path::expand_path_in(&root, &context.paths.home)?;
+    let metadata =
+        std::fs::symlink_metadata(&root).map_err(|error| PurgeError::io(&root, error))?;
     if metadata.file_type().is_symlink() {
         return Err(PurgeError::Safety(format!(
             "refusing to follow symlink root: {}",
@@ -645,9 +737,7 @@ fn validated_root(context: &Context, path: Option<PathBuf>) -> Result<PathBuf> {
 
 fn walk_options(context: &Context, max_depth: Option<usize>) -> WalkOptions {
     WalkOptions {
-        threads: context
-            .profile
-            .threads(context.config.scanner.max_threads),
+        threads: context.profile.threads(context.config.scanner.max_threads),
         queue_capacity: context.profile.queue_capacity(),
         max_depth,
         include_hidden: true,

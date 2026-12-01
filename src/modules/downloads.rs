@@ -3,10 +3,12 @@ use std::time::SystemTime;
 
 use serde::{Deserialize, Serialize};
 
+use crate::util::path::path_serde;
 use crate::util::time::{age_days, system_time_to_rfc3339};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct DownloadFinding {
+    #[serde(with = "path_serde")]
     pub path: PathBuf,
     pub size: u64,
     pub modified: String,
@@ -48,7 +50,7 @@ pub fn is_installer_name(name: &str) -> bool {
 pub fn find(downloads: &Path, min_age_days: u64) -> Vec<DownloadFinding> {
     let mut findings = Vec::new();
     collect(downloads, min_age_days, 0, &mut findings);
-    findings.sort_by(|left, right| right.size.cmp(&left.size));
+    findings.sort_by_key(|left| std::cmp::Reverse(left.size));
     findings
 }
 
@@ -127,6 +129,10 @@ mod tests {
         }
         let findings = find(dir.path(), 30);
         assert_eq!(findings.len(), 2);
-        assert!(findings.iter().any(|finding| matches!(finding.kind, DownloadKind::Incomplete)));
+        assert!(
+            findings
+                .iter()
+                .any(|finding| matches!(finding.kind, DownloadKind::Incomplete))
+        );
     }
 }

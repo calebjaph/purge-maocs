@@ -37,7 +37,8 @@ pub fn rules(home: &Path, config: &Config) -> Vec<GroupRule> {
             risk: RiskLevel::Review,
             min_age_days: age.max(14),
             confidence: 55,
-            reason: "Extracted crate sources; removing breaks offline builds until re-downloaded".into(),
+            reason: "Extracted crate sources; removing breaks offline builds until re-downloaded"
+                .into(),
             recommended_action: "Review before removing".into(),
             process_checks: vec!["cargo", "rustc"],
             manifest: None,
@@ -88,7 +89,8 @@ pub fn artifacts(_config: &Config) -> Vec<ArtifactRule> {
         min_age_days: 30,
         confidence: 55,
         reason: "Rust build artifacts under a verified Cargo project".into(),
-        recommended_action: "Review project activity; `cargo clean` can rebuild the directory".into(),
+        recommended_action: "Review project activity; `cargo clean` can rebuild the directory"
+            .into(),
         process_checks: Vec::new(),
         manifest: Some(ManifestRequirement::ParentFile("Cargo.toml")),
     }]

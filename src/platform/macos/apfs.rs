@@ -5,7 +5,7 @@ use plist::Value;
 use serde::{Deserialize, Serialize};
 
 use crate::error::{PurgeError, Result};
-use crate::platform::macos::filesystem::{statfs, FsStats};
+use crate::platform::macos::filesystem::{FsStats, statfs};
 use crate::util::exec::run_capture;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -161,7 +161,7 @@ pub fn apfs_containers() -> Result<Vec<ApfsContainer>> {
                     });
                 }
             }
-            volumes.sort_by(|left, right| right.capacity_in_use.cmp(&left.capacity_in_use));
+            volumes.sort_by_key(|left| std::cmp::Reverse(left.capacity_in_use));
             containers.push(ApfsContainer {
                 reference: dict_string(container, "ContainerReference").unwrap_or_default(),
                 capacity_ceiling: dict_u64(container, "CapacityCeiling").unwrap_or(0),
@@ -170,7 +170,7 @@ pub fn apfs_containers() -> Result<Vec<ApfsContainer>> {
             });
         }
     }
-    containers.sort_by(|left, right| right.capacity_ceiling.cmp(&left.capacity_ceiling));
+    containers.sort_by_key(|left| std::cmp::Reverse(left.capacity_ceiling));
     Ok(containers)
 }
 
@@ -201,7 +201,9 @@ pub fn local_snapshots() -> Result<Vec<String>> {
 }
 
 fn dict_string(dict: &plist::Dictionary, key: &str) -> Option<String> {
-    dict.get(key).and_then(Value::as_string).map(ToString::to_string)
+    dict.get(key)
+        .and_then(Value::as_string)
+        .map(ToString::to_string)
 }
 
 fn dict_u64(dict: &plist::Dictionary, key: &str) -> Option<u64> {

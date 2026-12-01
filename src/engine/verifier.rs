@@ -30,10 +30,16 @@ pub fn verify(
         )));
     }
     if !candidate.identity.matches_metadata(&metadata) {
-        return Err(PurgeError::StaleIdentity(candidate.path.display().to_string()));
+        return Err(PurgeError::StaleIdentity(
+            candidate.path.display().to_string(),
+        ));
     }
     if check_open_files && config.safety.protect_active_applications {
-        let timeout = if candidate.path.is_dir() { Duration::from_secs(20) } else { Duration::from_secs(4) };
+        let timeout = if candidate.path.is_dir() {
+            Duration::from_secs(20)
+        } else {
+            Duration::from_secs(4)
+        };
         let status = open_files_under(&candidate.path, timeout);
         if status.is_open {
             return Err(PurgeError::Safety(format!(

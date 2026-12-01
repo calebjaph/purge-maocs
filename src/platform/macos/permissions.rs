@@ -33,7 +33,11 @@ pub fn probe(path: &Path) -> AccessCheck {
 
 #[must_use]
 pub fn parent_writable(path: &Path) -> bool {
-    let parent = if path.is_dir() { path } else { path.parent().unwrap_or(path) };
+    let parent = if path.is_dir() {
+        path
+    } else {
+        path.parent().unwrap_or(path)
+    };
     access_mode(parent, libc::W_OK)
 }
 

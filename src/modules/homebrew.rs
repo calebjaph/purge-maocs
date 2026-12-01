@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 use crate::config::Config;
 use crate::engine::classifier::GroupRule;
 use crate::model::{Category, CleanTarget, RiskLevel};
-use crate::util::exec::{run_capture, which, ExecOutput};
+use crate::util::exec::{ExecOutput, run_capture, which};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct HomebrewInfo {
@@ -21,7 +21,9 @@ pub fn detect() -> HomebrewInfo {
     let path = which("brew").or_else(|| {
         let arm = Path::new("/opt/homebrew/bin/brew");
         let intel = Path::new("/usr/local/bin/brew");
-        arm.exists().then(|| arm.to_path_buf()).or_else(|| intel.exists().then(|| intel.to_path_buf()))
+        arm.exists()
+            .then(|| arm.to_path_buf())
+            .or_else(|| intel.exists().then(|| intel.to_path_buf()))
     });
     let Some(path) = path else {
         return HomebrewInfo {
@@ -75,7 +77,8 @@ pub fn rules(home: &Path, _config: &Config) -> Vec<GroupRule> {
         min_age_days: 0,
         confidence: 30,
         reason: "Homebrew cache is managed by the official `brew cleanup` command".into(),
-        recommended_action: "Run `purge clean homebrew` to preview and execute the official command".into(),
+        recommended_action:
+            "Run `purge clean homebrew` to preview and execute the official command".into(),
         process_checks: vec!["brew"],
         manifest: None,
         leftover: false,
@@ -92,6 +95,23 @@ pub fn preview_cleanup() -> Result<ExecOutput, crate::error::PurgeError> {
     run_capture(
         &path.to_string_lossy(),
         &["cleanup", "-n"],
+        Duration::from_secs(60),
+        true,
+    )
+}
+
+/// Read-only preview of dependencies Homebrew considers no longer needed.
+/// Purge does not run `autoremove`; it is a separate destructive decision.
+pub fn unused_dependencies_preview() -> Result<ExecOutput, crate::error::PurgeError> {
+    let info = detect();
+    let Some(path) = info.path else {
+        return Err(crate::error::PurgeError::Unavailable(
+            "Homebrew is not installed".into(),
+        ));
+    };
+    run_capture(
+        &path.to_string_lossy(),
+        &["autoremove", "-n"],
         Duration::from_secs(60),
         true,
     )

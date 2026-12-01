@@ -71,7 +71,7 @@ pub fn run(cli: Cli) -> Result<u8> {
     match cli.command {
         Some(command) => commands::dispatch(&context, command),
         None => {
-            if crate::util::cancel::is_interactive_terminal() {
+            if tui::dashboard_supported() {
                 tui::run_dashboard(&context)
             } else {
                 let mut command = Cli::command();

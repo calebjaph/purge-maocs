@@ -1,0 +1,35 @@
+name: release-artifacts
+
+on:
+  workflow_dispatch:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: read
+
+jobs:
+  universal:
+    runs-on: macos-14
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-darwin,x86_64-apple-darwin
+      - uses: Swatinem/rust-cache@v2
+      - name: Build universal binary
+        run: ./scripts/universal-macos.sh
+      - name: Checksums
+        run: ./scripts/checksums.sh
+      - name: Upload unsigned artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: purge-unsigned
+          path: |
+            dist/purge-universal
+            dist/purge-*.tar.gz
+            dist/SHA256SUMS
+      - name: Note
+        run: |
+          echo "Artifacts are unsigned. Maintainers must codesign/notarize and publish checksums before public release."

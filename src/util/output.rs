@@ -243,7 +243,10 @@ mod tests {
     #[test]
     fn table_truncates_within_width() {
         let mut table = Table::new(&["Path", "Size"]);
-        table.push(vec!["/a/very/long/path/that/should/be/shortened".into(), "1 GB".into()]);
+        table.push(vec![
+            "/a/very/long/path/that/should/be/shortened".into(),
+            "1 GB".into(),
+        ]);
         let rendered = table.render(40);
         assert!(rendered.lines().all(|line| line.chars().count() <= 40));
     }

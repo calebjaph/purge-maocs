@@ -2,7 +2,7 @@ use std::path::Path;
 use std::time::Duration;
 
 use chrono::Utc;
-use rusqlite::{params, Connection, OptionalExtension};
+use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 
 use crate::error::{PurgeError, Result};
@@ -160,8 +160,7 @@ pub struct History {
 impl History {
     pub fn open(path: &Path) -> Result<Self> {
         if let Some(parent) = path.parent() {
-            std::fs::create_dir_all(parent)
-                .map_err(|error| PurgeError::io(parent, error))?;
+            std::fs::create_dir_all(parent).map_err(|error| PurgeError::io(parent, error))?;
         }
         let connection = Connection::open(path)
             .map_err(|error| PurgeError::Database(format!("{}: {error}", path.display())))?;
@@ -259,7 +258,12 @@ impl History {
         Ok(())
     }
 
-    pub fn begin_operation(&self, kind: &str, target: Option<&str>, detail: Option<&str>) -> Result<i64> {
+    pub fn begin_operation(
+        &self,
+        kind: &str,
+        target: Option<&str>,
+        detail: Option<&str>,
+    ) -> Result<i64> {
         let started = Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
         self.connection
             .execute(
@@ -357,7 +361,12 @@ impl History {
         Ok(())
     }
 
-    pub fn set_quarantine_status(&self, id: &str, status: QuarantineStatus, error: Option<&str>) -> Result<()> {
+    pub fn set_quarantine_status(
+        &self,
+        id: &str,
+        status: QuarantineStatus,
+        error: Option<&str>,
+    ) -> Result<()> {
         let now = Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
         match status {
             QuarantineStatus::Restored => {
@@ -388,7 +397,10 @@ impl History {
         Ok(())
     }
 
-    pub fn list_quarantine(&self, status: Option<QuarantineStatus>) -> Result<Vec<QuarantineRecord>> {
+    pub fn list_quarantine(
+        &self,
+        status: Option<QuarantineStatus>,
+    ) -> Result<Vec<QuarantineRecord>> {
         let mut records = Vec::new();
         if let Some(status) = status {
             let mut statement = self
@@ -511,6 +523,17 @@ impl History {
 
     /// Marks abandoned `running` rows. Called by doctor or immediately after
     /// acquiring the operation lock.
+    pub fn mark_all_running_interrupted(&self) -> Result<usize> {
+        let changed = self
+            .connection
+            .execute(
+                "UPDATE operations SET status='interrupted', finished_at=?1 WHERE status='running'",
+                params![Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true)],
+            )
+            .map_err(|error| PurgeError::Database(error.to_string()))?;
+        Ok(changed)
+    }
+
     pub fn mark_interrupted(&self, id: i64) -> Result<()> {
         self.connection
             .execute(
@@ -645,7 +668,9 @@ mod tests {
     fn history_round_trip() {
         let dir = tempdir().unwrap();
         let history = History::open(&dir.path().join("history.db")).unwrap();
-        let id = history.begin_operation("clean", Some("caches"), None).unwrap();
+        let id = history
+            .begin_operation("clean", Some("caches"), None)
+            .unwrap();
         let totals = OperationTotals {
             items: 3,
             logical_bytes: 100,

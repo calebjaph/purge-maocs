@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 use crossterm::event::{self, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use crossterm::execute;
 use crossterm::terminal::{
-    disable_raw_mode, enable_raw_mode, EnterAlternateScreen, LeaveAlternateScreen,
+    EnterAlternateScreen, LeaveAlternateScreen, disable_raw_mode, enable_raw_mode,
 };
 use ratatui::backend::CrosstermBackend;
 use ratatui::layout::{Constraint, Direction, Layout, Rect};
@@ -20,19 +20,19 @@ use ratatui::widgets::{
 };
 use ratatui::{Frame, Terminal};
 
+use crate::Context;
 use crate::config::Config;
 use crate::engine::classifier::Candidate;
 use crate::engine::cleaner::{self, CleanOptions, CleanOutcome};
 use crate::engine::{self, ScanRequest};
 use crate::error::{PurgeError, Result};
 use crate::model::{CleanTarget, RiskLevel};
-use crate::safety::quarantine::QuarantineEngine;
 use crate::safety::SafetyPolicy;
+use crate::safety::quarantine::QuarantineEngine;
 use crate::storage::history::{History, QuarantineRecord};
 use crate::util::bytes::format_bytes;
 use crate::util::cancel::CancelToken;
-use crate::util::time::{format_local_rfc3339, format_duration};
-use crate::Context;
+use crate::util::time::{format_duration, format_local_rfc3339};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Page {
@@ -88,6 +88,7 @@ impl Page {
 }
 
 #[derive(Clone)]
+#[allow(clippy::large_enum_variant)]
 enum Modal {
     Details {
         title: String,
@@ -136,6 +137,7 @@ impl JobProgress {
     }
 }
 
+#[allow(clippy::large_enum_variant)]
 enum BackgroundResult {
     Scan(std::result::Result<engine::ScanOutput, String>),
     Clean(std::result::Result<CleanOutcome, String>),
@@ -169,8 +171,14 @@ struct App {
     quit_requested: bool,
 }
 
+pub fn dashboard_supported() -> bool {
+    std::io::stdin().is_terminal()
+        && std::io::stdout().is_terminal()
+        && std::env::var_os("TERM").is_none_or(|term| term != "dumb")
+}
+
 pub fn run_dashboard(context: &Context) -> Result<u8> {
-    if !std::io::stdin().is_terminal() || !std::io::stdout().is_terminal() {
+    if !dashboard_supported() {
         return Err(PurgeError::Unavailable(
             "the dashboard requires an interactive terminal".into(),
         ));
@@ -190,9 +198,9 @@ pub fn select_candidates(
     candidates: &[Candidate],
     _deep: bool,
 ) -> Result<Vec<Candidate>> {
-    if !std::io::stdin().is_terminal() || !std::io::stdout().is_terminal() {
+    if !dashboard_supported() {
         return Err(PurgeError::Unavailable(
-            "interactive selection requires a terminal".into(),
+            "interactive selection requires a capable terminal".into(),
         ));
     }
     if candidates.is_empty() {
@@ -207,13 +215,7 @@ pub fn select_candidates(
         loop {
             terminal
                 .draw(|frame| {
-                    draw_selector(
-                        frame,
-                        context,
-                        candidates,
-                        &selected,
-                        &mut table_state,
-                    )
+                    draw_selector(frame, context, candidates, &selected, &mut table_state)
                 })
                 .map_err(|error| PurgeError::Message(error.to_string()))?;
             if !event::poll(Duration::from_millis(150))
@@ -240,18 +242,21 @@ pub fn select_candidates(
                     return Ok(chosen);
                 }
                 KeyCode::Char(' ') => {
-                    if let Some(index) = table_state.selected() {
-                        if let Some(candidate) = candidates.get(index) {
-                            if selected.contains(&candidate.id) {
-                                selected.remove(&candidate.id);
-                            } else {
-                                selected.insert(candidate.id.clone());
-                            }
+                    if let Some(index) = table_state.selected()
+                        && let Some(candidate) = candidates.get(index)
+                    {
+                        if selected.contains(&candidate.id) {
+                            selected.remove(&candidate.id);
+                        } else {
+                            selected.insert(candidate.id.clone());
                         }
                     }
                 }
                 KeyCode::Char('a') => {
-                    selected = candidates.iter().map(|candidate| candidate.id.clone()).collect();
+                    selected = candidates
+                        .iter()
+                        .map(|candidate| candidate.id.clone())
+                        .collect();
                 }
                 KeyCode::Char('n') => selected.clear(),
                 KeyCode::Down | KeyCode::Char('j') => {
@@ -274,7 +279,9 @@ pub fn select_candidates(
 impl App {
     fn new(context: &Context) -> Result<Self> {
         let disk = crate::platform::macos::filesystem::statfs(std::path::Path::new("/")).ok();
-        let last_scan = crate::commands::common::load_last_scan(&context.paths).ok().flatten();
+        let last_scan = crate::commands::common::load_last_scan(&context.paths)
+            .ok()
+            .flatten();
         let candidates = last_scan
             .as_ref()
             .map(|scan| scan.candidates.clone())
@@ -318,6 +325,9 @@ impl App {
     ) -> Result<u8> {
         loop {
             self.drain_background(context);
+            if crate::cancel_token().is_cancelled() && self.request_quit() {
+                return Ok(crate::error::exit::CANCELLED);
+            }
             if self.quit_requested && self.job.is_none() {
                 return Ok(0);
             }
@@ -344,6 +354,12 @@ impl App {
             }
             if self.search_input {
                 self.handle_search_key(key);
+                let len = self.visible_len();
+                if len == 0 {
+                    self.table_state.select(Some(0));
+                } else if self.table_state.selected().unwrap_or(0) >= len {
+                    self.table_state.select(Some(len - 1));
+                }
                 continue;
             }
             if self.modal.is_some() {
@@ -362,7 +378,9 @@ impl App {
                 KeyCode::BackTab => self.change_page(true),
                 KeyCode::Char('s') | KeyCode::Char('S') => self.start_scan(context),
                 KeyCode::Char('c') | KeyCode::Char('C') => self.ask_clean(context),
-                KeyCode::Char('d') | KeyCode::Char('D') => self.show_details(context),
+                KeyCode::Char('d') | KeyCode::Char('D') | KeyCode::Enter => {
+                    self.show_details(context)
+                }
                 KeyCode::Char('r') | KeyCode::Char('R') => self.ask_restore(context),
                 KeyCode::Char(' ') => self.toggle_selection(),
                 KeyCode::Char('a') | KeyCode::Char('A') => self.select_all(),
@@ -378,7 +396,8 @@ impl App {
                 KeyCode::Char('x') | KeyCode::Char('X') => {
                     if self.page == Page::DeepScan {
                         self.deep_scan = !self.deep_scan;
-                        self.status = format!("Deep scan: {}", if self.deep_scan { "on" } else { "off" });
+                        self.status =
+                            format!("Deep scan: {}", if self.deep_scan { "on" } else { "off" });
                     }
                 }
                 KeyCode::Char('1') => self.page = Page::Overview,
@@ -449,18 +468,30 @@ impl App {
                 self.modal = Some(modal);
             }
             Modal::ConfirmClean { candidates, total } => {
-                if matches!(key.code, KeyCode::Char('y') | KeyCode::Char('Y') | KeyCode::Enter) {
+                if matches!(
+                    key.code,
+                    KeyCode::Char('y') | KeyCode::Char('Y') | KeyCode::Enter
+                ) {
                     self.start_clean(context, candidates, total);
-                } else if matches!(key.code, KeyCode::Esc | KeyCode::Char('n') | KeyCode::Char('N')) {
+                } else if matches!(
+                    key.code,
+                    KeyCode::Esc | KeyCode::Char('n') | KeyCode::Char('N')
+                ) {
                     self.status = "Clean cancelled.".into();
                 } else {
                     self.modal = Some(Modal::ConfirmClean { candidates, total });
                 }
             }
             Modal::ConfirmRestore { record } => {
-                if matches!(key.code, KeyCode::Char('y') | KeyCode::Char('Y') | KeyCode::Enter) {
+                if matches!(
+                    key.code,
+                    KeyCode::Char('y') | KeyCode::Char('Y') | KeyCode::Enter
+                ) {
                     self.restore(context, &record);
-                } else if matches!(key.code, KeyCode::Esc | KeyCode::Char('n') | KeyCode::Char('N')) {
+                } else if matches!(
+                    key.code,
+                    KeyCode::Esc | KeyCode::Char('n') | KeyCode::Char('N')
+                ) {
                     self.status = "Restore cancelled.".into();
                 } else {
                     self.modal = Some(Modal::ConfirmRestore { record });
@@ -479,6 +510,7 @@ impl App {
         let mut visible: Vec<Candidate> = self
             .candidates
             .iter()
+            .filter(|candidate| candidate.module != "homebrew.official")
             .filter(|candidate| match self.page {
                 Page::SystemJunk => matches!(
                     candidate.category,
@@ -488,8 +520,7 @@ impl App {
                 ),
                 Page::Developer => matches!(
                     candidate.category,
-                    crate::model::Category::Developer
-                        | crate::model::Category::BrowserCaches
+                    crate::model::Category::Developer | crate::model::Category::BrowserCaches
                 ),
                 Page::Applications => {
                     candidate.category == crate::model::Category::ApplicationLeftovers
@@ -511,7 +542,7 @@ impl App {
             .cloned()
             .collect();
         if self.sort_by_size {
-            visible.sort_by(|left, right| right.allocated_size.cmp(&left.allocated_size));
+            visible.sort_by_key(|left| std::cmp::Reverse(left.allocated_size));
         } else {
             visible.sort_by(|left, right| left.path.cmp(&right.path));
         }
@@ -545,6 +576,10 @@ impl App {
         let Some(candidate) = candidates.get(index) else {
             return;
         };
+        if !candidate.risk_level.is_cleanable() || candidate.risk_level == RiskLevel::High {
+            self.status = "HIGH/PROTECTED items cannot be selected for automated cleanup.".into();
+            return;
+        }
         if self.selected.contains(&candidate.id) {
             self.selected.remove(&candidate.id);
         } else {
@@ -554,7 +589,9 @@ impl App {
 
     fn select_all(&mut self) {
         for candidate in self.visible_candidates() {
-            self.selected.insert(candidate.id);
+            if candidate.risk_level.is_cleanable() && candidate.risk_level != RiskLevel::High {
+                self.selected.insert(candidate.id);
+            }
         }
     }
 
@@ -576,17 +613,29 @@ impl App {
                 .cloned()
                 .collect()
         };
+        let candidates: Vec<Candidate> = candidates
+            .into_iter()
+            .filter(|candidate| {
+                candidate.risk_level.is_cleanable() && candidate.risk_level != RiskLevel::High
+            })
+            .collect();
         if candidates.is_empty() {
             self.status = "Select a candidate with Space first.".into();
             return;
         }
-        let total: u64 = candidates.iter().map(|candidate| candidate.allocated_size).sum();
+        let total: u64 = candidates
+            .iter()
+            .map(|candidate| candidate.allocated_size)
+            .sum();
         self.modal = Some(Modal::ConfirmClean { candidates, total });
     }
 
     fn show_details(&mut self, context: &Context) {
         if self.page == Page::Quarantine {
-            if let Some(record) = self.quarantine.get(self.table_state.selected().unwrap_or(0)) {
+            if let Some(record) = self
+                .quarantine
+                .get(self.table_state.selected().unwrap_or(0))
+            {
                 let lines = vec![
                     format!("id: {}", record.id),
                     format!("status: {}", record.status),
@@ -684,7 +733,10 @@ impl App {
             self.status = "Wait for the current job to finish.".into();
             return;
         }
-        if let Some(record) = self.quarantine.get(self.table_state.selected().unwrap_or(0)) {
+        if let Some(record) = self
+            .quarantine
+            .get(self.table_state.selected().unwrap_or(0))
+        {
             if record.status == crate::storage::history::QuarantineStatus::Quarantined {
                 self.modal = Some(Modal::ConfirmRestore {
                     record: record.clone(),
@@ -717,7 +769,11 @@ impl App {
         std::thread::spawn(move || {
             let mut callback = |entry: &engine::scanner::WalkEntry| {
                 thread_progress.entries.fetch_add(1, Ordering::Relaxed);
-                if thread_progress.entries.load(Ordering::Relaxed) % 64 == 0 {
+                if thread_progress
+                    .entries
+                    .load(Ordering::Relaxed)
+                    .is_multiple_of(64)
+                {
                     thread_progress.set_current(&entry.path.display().to_string());
                 }
             };
@@ -761,12 +817,16 @@ impl App {
         let cancel = CancelToken::new_local();
         let thread_cancel = cancel.clone();
         let progress = Arc::new(JobProgress::new(JobKind::Clean));
-        progress.total.store(candidates.len() as u64, Ordering::Relaxed);
+        progress
+            .total
+            .store(candidates.len() as u64, Ordering::Relaxed);
         let thread_progress = Arc::clone(&progress);
         let (sender, receiver) = mpsc::channel();
         std::thread::spawn(move || {
             let mut callback = |update: &cleaner::CleanProgress| {
-                thread_progress.done.store(update.index as u64, Ordering::Relaxed);
+                thread_progress
+                    .done
+                    .store(update.index as u64, Ordering::Relaxed);
                 thread_progress.set_current(&update.path);
             };
             let result = cleaner::execute(
@@ -804,7 +864,8 @@ impl App {
             self.status = "History database is unavailable.".into();
             return;
         };
-        let lock = match crate::storage::OperationLock::acquire(&context.paths.operation_lock_file) {
+        let lock = match crate::storage::OperationLock::acquire(&context.paths.operation_lock_file)
+        {
             Ok(lock) => lock,
             Err(error) => {
                 self.status = format!("Restore failed: {error}");
@@ -814,16 +875,17 @@ impl App {
         let policy = SafetyPolicy::new(context.paths.home.clone(), &context.config);
         let engine = QuarantineEngine::new(&context.paths, &history, &policy, &context.config);
         let operation = history.begin_operation("restore", Some("tui"), None).ok();
+        let totals = crate::storage::history::OperationTotals {
+            items: 1,
+            ..crate::storage::history::OperationTotals::default()
+        };
         match engine.restore(&record.id, None) {
             Ok(outcome) if outcome.restored => {
                 if let Some(operation) = operation {
                     let _ = history.finish_operation(
                         operation,
                         crate::storage::OperationStatus::Completed,
-                        &crate::storage::history::OperationTotals {
-                            items: 1,
-                            ..crate::storage::history::OperationTotals::default()
-                        },
+                        &totals,
                         None,
                         None,
                     );
@@ -833,12 +895,32 @@ impl App {
                 self.reload_history(context);
             }
             Ok(outcome) => {
+                if let Some(operation) = operation {
+                    let _ = history.finish_operation(
+                        operation,
+                        crate::storage::OperationStatus::Failed,
+                        &crate::storage::history::OperationTotals::default(),
+                        Some("restore destination conflict"),
+                        None,
+                    );
+                }
                 self.status = format!(
                     "Restore failed: {}",
                     outcome.error.unwrap_or_else(|| "destination exists".into())
                 );
             }
-            Err(error) => self.status = format!("Restore failed: {error}"),
+            Err(error) => {
+                if let Some(operation) = operation {
+                    let _ = history.finish_operation(
+                        operation,
+                        crate::storage::OperationStatus::Failed,
+                        &crate::storage::history::OperationTotals::default(),
+                        Some(&error.to_string()),
+                        None,
+                    );
+                }
+                self.status = format!("Restore failed: {error}");
+            }
         }
         drop(lock);
     }
@@ -861,8 +943,13 @@ impl App {
             match result {
                 BackgroundResult::Scan(Ok(output)) => {
                     let report = output.report;
-                    let cancelled = report.warnings.iter().any(|warning| warning.contains("cancelled"));
-                    if let Err(error) = crate::commands::common::save_last_scan(&context.paths, &report) {
+                    let cancelled = report
+                        .warnings
+                        .iter()
+                        .any(|warning| warning.contains("cancelled"));
+                    if let Err(error) =
+                        crate::commands::common::save_last_scan(&context.paths, &report)
+                    {
                         self.status = format!("Scan finished, but snapshot save failed: {error}");
                     } else if cancelled {
                         self.status = "Scan cancelled; partial snapshot saved.".into();
@@ -972,7 +1059,12 @@ impl App {
         let mut lines = vec![Line::from(Span::styled(title, style))];
         if let Some(job) = &self.job {
             let elapsed = job.progress.started.elapsed();
-            let current = job.progress.current.lock().ok().map_or_else(String::new, |c| c.clone());
+            let current = job
+                .progress
+                .current
+                .lock()
+                .ok()
+                .map_or_else(String::new, |c| c.clone());
             let text = match job.progress.kind {
                 JobKind::Scan => format!(
                     "{} scanning · {} entries · {:.1}s · {}",
@@ -996,7 +1088,13 @@ impl App {
             )));
         } else {
             lines.push(Line::from(Span::styled(
-                format!(" {}", crate::util::path::truncate_middle(&self.status, width.saturating_sub(3) as usize)),
+                format!(
+                    " {}",
+                    crate::util::path::truncate_middle(
+                        &self.status,
+                        width.saturating_sub(3) as usize
+                    )
+                ),
                 Style::default().fg(self.color(Color::DarkGray)),
             )));
         }
@@ -1025,11 +1123,7 @@ impl App {
             })
             .collect();
         frame.render_widget(
-            List::new(items).block(
-                Block::default()
-                    .borders(Borders::ALL)
-                    .title(" Purge "),
-            ),
+            List::new(items).block(Block::default().borders(Borders::ALL).title(" Purge ")),
             area,
         );
     }
@@ -1038,7 +1132,8 @@ impl App {
         let hints = if self.search_input {
             format!("/{}", self.search)
         } else {
-            let base = " Tab pages  Space select  S scan  C clean  D details  R restore  / search  Q quit";
+            let base =
+                " Tab pages  Space select  S scan  C clean  D details  R restore  / search  Q quit";
             if self.selected.is_empty() {
                 base.to_string()
             } else {
@@ -1091,7 +1186,11 @@ impl App {
                 .block(Block::default().borders(Borders::ALL).title(" APFS usage "))
                 .gauge_style(
                     Style::default()
-                        .fg(self.color(if ratio > 0.9 { Color::Red } else { Color::Green }))
+                        .fg(self.color(if ratio > 0.9 {
+                            Color::Red
+                        } else {
+                            Color::Green
+                        }))
                         .bg(self.color(Color::DarkGray)),
                 )
                 .ratio(ratio.clamp(0.0, 1.0))
@@ -1121,18 +1220,22 @@ impl App {
                 format_bytes(scan.summary.high_allocated_bytes)
             )));
         } else {
-            lines.push(Line::from(" No scan yet. Press S to analyze authorized cleanup locations."));
+            lines.push(Line::from(
+                " No scan yet. Press S to analyze authorized cleanup locations.",
+            ));
         }
         lines.push(Line::from(format!(
             " Quarantine     {} item(s) · {} allocated",
             self.quarantine
                 .iter()
-                .filter(|record| record.status == crate::storage::history::QuarantineStatus::Quarantined)
+                .filter(|record| record.status
+                    == crate::storage::history::QuarantineStatus::Quarantined)
                 .count(),
             format_bytes(
                 self.quarantine
                     .iter()
-                    .filter(|record| record.status == crate::storage::history::QuarantineStatus::Quarantined)
+                    .filter(|record| record.status
+                        == crate::storage::history::QuarantineStatus::Quarantined)
                     .map(|record| record.allocated_size)
                     .sum()
             )
@@ -1162,7 +1265,8 @@ impl App {
             )),
         ];
         frame.render_widget(
-            Paragraph::new(Text::from(tips)).block(Block::default().borders(Borders::ALL).title(" Actions ")),
+            Paragraph::new(Text::from(tips))
+                .block(Block::default().borders(Borders::ALL).title(" Actions ")),
             chunks[2],
         );
         let _ = context;
@@ -1174,15 +1278,15 @@ impl App {
             .constraints([Constraint::Min(8), Constraint::Length(10)])
             .split(area);
         let mut lines = Vec::new();
-        if let Some(job) = &self.job {
-            if job.progress.kind == JobKind::Scan {
-                lines.push(Line::from(format!(
-                    "{} Scanning · {} entries",
-                    spinner(),
-                    job.progress.entries.load(Ordering::Relaxed)
-                )));
-                lines.push(Line::from(""));
-            }
+        if let Some(job) = &self.job
+            && job.progress.kind == JobKind::Scan
+        {
+            lines.push(Line::from(format!(
+                "{} Scanning · {} entries",
+                spinner(),
+                job.progress.entries.load(Ordering::Relaxed)
+            )));
+            lines.push(Line::from(""));
         }
         lines.push(Line::from(format!(
             " Deep project scan: {}   (X toggles)",
@@ -1225,7 +1329,9 @@ impl App {
                 }
             }
         } else {
-            lines.push(Line::from(" No scan yet. Press S to run a targeted scan; X enables deep project artifacts."));
+            lines.push(Line::from(
+                " No scan yet. Press S to run a targeted scan; X enables deep project artifacts.",
+            ));
         }
         frame.render_widget(
             Paragraph::new(Text::from(lines))
@@ -1252,7 +1358,10 @@ impl App {
                 Constraint::Min(20),
             ],
         )
-        .header(Row::new(vec!["AVAIL", "MODULE", "DETAIL"]).style(Style::default().add_modifier(Modifier::BOLD)))
+        .header(
+            Row::new(vec!["AVAIL", "MODULE", "DETAIL"])
+                .style(Style::default().add_modifier(Modifier::BOLD)),
+        )
         .block(Block::default().borders(Borders::ALL).title(" Modules "));
         frame.render_widget(table, chunks[1]);
         let _ = context;
@@ -1307,15 +1416,11 @@ impl App {
             Row::new(vec!["", "RISK", "SIZE", "CONF", "MODULE", "PATH"])
                 .style(Style::default().add_modifier(Modifier::BOLD)),
         )
-        .block(
-            Block::default()
-                .borders(Borders::ALL)
-                .title(format!(
-                    " {} · {} shown ",
-                    self.page.title(),
-                    visible.len()
-                )),
-        )
+        .block(Block::default().borders(Borders::ALL).title(format!(
+            " {} · {} shown ",
+            self.page.title(),
+            visible.len()
+        )))
         .row_highlight_style(
             Style::default()
                 .bg(self.color(Color::DarkGray))
@@ -1337,7 +1442,11 @@ impl App {
         ];
         frame.render_widget(
             Paragraph::new(Text::from(lines))
-                .block(Block::default().borders(Borders::ALL).title(" Large files "))
+                .block(
+                    Block::default()
+                        .borders(Borders::ALL)
+                        .title(" Large files "),
+                )
                 .wrap(Wrap { trim: false }),
             area,
         );
@@ -1345,13 +1454,19 @@ impl App {
 
     fn draw_duplicates(&self, frame: &mut Frame<'_>, area: Rect) {
         let lines = vec![
-            Line::from(" Duplicate detection uses size grouping, partial BLAKE3, then full BLAKE3."),
+            Line::from(
+                " Duplicate detection uses size grouping, partial BLAKE3, then full BLAKE3.",
+            ),
             Line::from(""),
             Line::from("   purge find duplicates --path ~/Developer"),
             Line::from("   purge find duplicates --min-size 10MB --json"),
             Line::from(""),
-            Line::from(" Purge never deletes duplicates automatically. Hard links are treated as one inode."),
-            Line::from(" Photos libraries, app bundles, Git internals and cloud data are excluded."),
+            Line::from(
+                " Purge never deletes duplicates automatically. Hard links are treated as one inode.",
+            ),
+            Line::from(
+                " Photos libraries, app bundles, Git internals and cloud data are excluded.",
+            ),
         ];
         frame.render_widget(
             Paragraph::new(Text::from(lines))
@@ -1400,8 +1515,10 @@ impl App {
         frame.render_stateful_widget(table, area, &mut self.table_state);
         if visible {
             frame.render_widget(
-                Paragraph::new("Quarantine is empty. Quarantined files do not free space until emptied.")
-                    .block(Block::default().borders(Borders::ALL)),
+                Paragraph::new(
+                    "Quarantine is empty. Quarantined files do not free space until emptied.",
+                )
+                .block(Block::default().borders(Borders::ALL)),
                 area,
             );
         }
@@ -1449,9 +1566,18 @@ impl App {
 
     fn draw_settings(&self, frame: &mut Frame<'_>, area: Rect, context: &Context) {
         let mut lines = vec![
-            Line::from(format!(" Config file:    {}", context.paths.config_file.display())),
-            Line::from(format!(" Data directory: {}", context.paths.data_dir.display())),
-            Line::from(format!(" Quarantine:     {}", context.paths.quarantine_dir.display())),
+            Line::from(format!(
+                " Config file:    {}",
+                context.paths.config_file.display()
+            )),
+            Line::from(format!(
+                " Data directory: {}",
+                context.paths.data_dir.display()
+            )),
+            Line::from(format!(
+                " Quarantine:     {}",
+                context.paths.quarantine_dir.display()
+            )),
             Line::from(format!(" Profile:        {}", context.profile)),
             Line::from(format!(
                 " Confirmation:   {}",
@@ -1530,9 +1656,11 @@ impl App {
         };
         frame.render_widget(Clear, rect);
         frame.render_widget(
-            Paragraph::new(Text::from(lines.into_iter().map(Line::from).collect::<Vec<_>>()))
-                .block(Block::default().borders(Borders::ALL).title(title))
-                .wrap(Wrap { trim: false }),
+            Paragraph::new(Text::from(
+                lines.into_iter().map(Line::from).collect::<Vec<_>>(),
+            ))
+            .block(Block::default().borders(Borders::ALL).title(title))
+            .wrap(Wrap { trim: false }),
             rect,
         );
     }
@@ -1549,11 +1677,7 @@ impl App {
     }
 
     fn color(&self, color: Color) -> Color {
-        if self.no_color {
-            Color::Reset
-        } else {
-            color
-        }
+        if self.no_color { Color::Reset } else { color }
     }
 }
 
@@ -1596,7 +1720,11 @@ fn draw_selector(
             };
             let style = Style::default().fg(risk_color);
             Row::new(vec![
-                Cell::from(if selected.contains(&candidate.id) { "[x]" } else { "[ ]" }),
+                Cell::from(if selected.contains(&candidate.id) {
+                    "[x]"
+                } else {
+                    "[ ]"
+                }),
                 Cell::from(candidate.risk_level.label()),
                 Cell::from(format_bytes(candidate.allocated_size)),
                 Cell::from(format!("{}%", candidate.confidence)),
@@ -1621,20 +1749,26 @@ fn draw_selector(
         Row::new(vec!["", "RISK", "SIZE", "CONF", "MODULE", "PATH"])
             .style(Style::default().add_modifier(Modifier::BOLD)),
     )
-    .block(Block::default().borders(Borders::ALL).title(" Select items "))
+    .block(
+        Block::default()
+            .borders(Borders::ALL)
+            .title(" Select items "),
+    )
     .row_highlight_style(
         Style::default()
-            .bg(Color::DarkGray)
+            .bg(if context.output.color {
+                Color::DarkGray
+            } else {
+                Color::Reset
+            })
             .add_modifier(Modifier::BOLD),
     )
     .highlight_symbol("› ");
     frame.render_stateful_widget(table, layout[1], table_state);
     frame.render_widget(
-        Paragraph::new(
-            " Space toggle · A all · N none · Enter confirm selection · Esc cancel",
-        )
-        .style(Style::default().fg(Color::DarkGray))
-        .block(Block::default().borders(Borders::TOP)),
+        Paragraph::new(" Space toggle · A all · N none · Enter confirm selection · Esc cancel")
+            .style(Style::default().fg(Color::DarkGray))
+            .block(Block::default().borders(Borders::TOP)),
         layout[2],
     );
 }
@@ -1646,12 +1780,7 @@ struct TerminalGuard {
 impl TerminalGuard {
     fn enter() -> Result<Self> {
         enable_raw_mode().map_err(|error| PurgeError::Message(error.to_string()))?;
-        execute!(
-            io::stdout(),
-            EnterAlternateScreen,
-            crossterm::cursor::Hide
-        )
-        .map_err(|error| {
+        execute!(io::stdout(), EnterAlternateScreen, crossterm::cursor::Hide).map_err(|error| {
             let _ = disable_raw_mode();
             PurgeError::Message(error.to_string())
         })?;
@@ -1663,11 +1792,7 @@ impl Drop for TerminalGuard {
     fn drop(&mut self) {
         if self.active {
             let _ = disable_raw_mode();
-            let _ = execute!(
-                io::stdout(),
-                LeaveAlternateScreen,
-                crossterm::cursor::Show
-            );
+            let _ = execute!(io::stdout(), LeaveAlternateScreen, crossterm::cursor::Show);
         }
     }
 }

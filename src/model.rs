@@ -7,9 +7,7 @@ use crate::util::time::mtime_nanos;
 
 /// Risk levels are ordered. Anything above REVIEW is never selected by a
 /// default cleanup plan.
-#[derive(
-    Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize,
-)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
 pub enum RiskLevel {
     Safe,

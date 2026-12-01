@@ -97,7 +97,7 @@ pub struct CleanArgs {
     #[arg(long, conflicts_with = "interactive")]
     pub permanent: bool,
     /// Emit a machine-readable plan/outcome.
-    #[arg(long)]
+    #[arg(long, conflicts_with = "interactive")]
     pub json: bool,
 }
 
@@ -184,7 +184,7 @@ pub enum ConfigCommand {
     /// Print the configuration file path.
     Path,
     /// Create a commented default configuration file.
-    Init { yes: bool },
+    Init,
     /// Validate the current configuration file.
     Validate,
 }
@@ -230,6 +230,15 @@ pub enum FindCommand {
     Orphaned {
         #[arg(long, default_value_t = 100)]
         limit: usize,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Detect abandoned partial downloads and old installers (read-only).
+    Incomplete {
+        #[arg(long, default_value_t = 30)]
+        days: u64,
+        #[arg(long)]
+        path: Option<PathBuf>,
         #[arg(long)]
         json: bool,
     },

@@ -1,8 +1,8 @@
+use crate::Context;
 use crate::cli::{ScheduleArgs, ScheduleCommand};
 use crate::engine::scheduler;
 use crate::error::Result;
 use crate::util::output::confirm_destructive;
-use crate::Context;
 
 pub fn run(context: &Context, args: ScheduleArgs) -> Result<u8> {
     match args.command {
@@ -19,9 +19,7 @@ pub fn run(context: &Context, args: ScheduleArgs) -> Result<u8> {
                 println!("A new persistent user service will be created at:");
                 println!("  {}", context.paths.schedule_plist.display());
             }
-            if !yes
-                && !confirm_destructive("Install this scan-only LaunchAgent?")?
-            {
+            if !yes && !confirm_destructive("Install this scan-only LaunchAgent?")? {
                 context.output.info("Cancelled. Nothing installed.");
                 return Ok(130);
             }
@@ -49,10 +47,9 @@ pub fn run(context: &Context, args: ScheduleArgs) -> Result<u8> {
             println!("path: {}", info.path.display());
             println!(
                 "cadence: {}",
-                info.weekly
-                    .map_or("unknown".to_string(), |weekly| {
-                        if weekly { "weekly" } else { "daily" }.to_string()
-                    })
+                info.weekly.map_or("unknown".to_string(), |weekly| {
+                    if weekly { "weekly" } else { "daily" }.to_string()
+                })
             );
             println!("arguments: {}", info.arguments.join(" "));
             println!("{}", info.warning);

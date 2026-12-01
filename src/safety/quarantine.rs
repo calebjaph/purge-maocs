@@ -9,10 +9,10 @@ use crate::error::{PurgeError, Result};
 use crate::model::{FileIdentity, RiskLevel};
 use crate::safety::policy::SafetyPolicy;
 use crate::safety::rollback::MoveTransaction;
-use crate::storage::history::{
-    display_path, History, QuarantineRecord, QuarantineStats, QuarantineStatus,
-};
 use crate::storage::AppPaths;
+use crate::storage::history::{
+    History, QuarantineRecord, QuarantineStats, QuarantineStatus, display_path,
+};
 use crate::util::fs::{atomic_write, remove_tree_no_follow};
 use crate::util::path::{decode_path, encode_path, path_from_bytes};
 
@@ -85,6 +85,48 @@ impl<'a> QuarantineEngine<'a> {
         }
     }
 
+    /// Reconciles records left in `pending` or `failed` by an interrupted
+    /// process. A payload still present is promoted to `quarantined`; a missing
+    /// payload with both locations absent is reported, never silently deleted.
+    pub fn recover_pending(&self) -> Result<usize> {
+        let mut recovered = 0;
+        for record in self
+            .history
+            .list_quarantine(Some(QuarantineStatus::Pending))?
+            .into_iter()
+            .chain(
+                self.history
+                    .list_quarantine(Some(QuarantineStatus::Failed))?,
+            )
+        {
+            let item_dir = self.paths.quarantine_item_dir(&record.id);
+            let payload = item_dir.join("payload");
+            let original = path_from_bytes(record.original_path_raw.clone());
+            if payload.exists() && !original.exists() {
+                self.ensure_item_path(&item_dir)?;
+                self.history.set_quarantine_status(
+                    &record.id,
+                    QuarantineStatus::Quarantined,
+                    Some("recovered after an interrupted operation"),
+                )?;
+                recovered += 1;
+            } else if !payload.exists() && original.exists() {
+                self.history.set_quarantine_status(
+                    &record.id,
+                    QuarantineStatus::Failed,
+                    Some("interrupted quarantine left the original in place"),
+                )?;
+            } else {
+                self.history.set_quarantine_status(
+                    &record.id,
+                    QuarantineStatus::Failed,
+                    Some("quarantine state is inconsistent; inspect manually"),
+                )?;
+            }
+        }
+        Ok(recovered)
+    }
+
     pub fn quarantine(
         &self,
         request: &QuarantineRequest,
@@ -119,7 +161,9 @@ impl<'a> QuarantineEngine<'a> {
         let id = Uuid::new_v4().to_string();
         let item_dir = self.paths.quarantine_item_dir(&id);
         if !item_dir.starts_with(&self.paths.quarantine_dir) {
-            return Err(PurgeError::Safety("invalid quarantine path construction".into()));
+            return Err(PurgeError::Safety(
+                "invalid quarantine path construction".into(),
+            ));
         }
         crate::util::fs::ensure_private_dir(&item_dir)?;
         let payload = item_dir.join("payload");
@@ -188,9 +232,9 @@ impl<'a> QuarantineEngine<'a> {
             self.mark_failed(&id, &item_dir, &sidecar, &error);
             return Err(error);
         }
-        if let Err(error) = self
-            .history
-            .set_quarantine_status(&id, QuarantineStatus::Quarantined, None)
+        if let Err(error) =
+            self.history
+                .set_quarantine_status(&id, QuarantineStatus::Quarantined, None)
         {
             let rollback = transaction.rollback();
             self.mark_failed(&id, &item_dir, &sidecar, &error);
@@ -234,6 +278,7 @@ impl<'a> QuarantineEngine<'a> {
             )));
         }
         let original = path_from_bytes(record.original_path_raw.clone());
+        let explicit_destination = destination.is_some();
         let destination = destination.map_or(original, Path::to_path_buf);
         if destination.exists() {
             return Ok(RestoreOutcome {
@@ -246,11 +291,16 @@ impl<'a> QuarantineEngine<'a> {
                 )),
             });
         }
-        let destination = self
-            .policy
-            .validate_restore_destination(&destination)?;
-        self.history
-            .set_quarantine_status(id, QuarantineStatus::Pending, Some("restore in progress"))?;
+        let destination = if explicit_destination {
+            self.policy.validate_restore_destination(&destination)?
+        } else {
+            self.policy.validate_restore_original(&destination)?
+        };
+        self.history.set_quarantine_status(
+            id,
+            QuarantineStatus::Pending,
+            Some("restore in progress"),
+        )?;
         let transaction = match MoveTransaction::rename(&payload, &destination) {
             Ok(transaction) => transaction,
             Err(error) => {
@@ -325,8 +375,11 @@ impl<'a> QuarantineEngine<'a> {
                 if !payload.exists() {
                     // A previous interrupted deletion may have removed the
                     // payload. Reconcile the record rather than losing track.
-                    self.history
-                        .set_quarantine_status(&record.id, QuarantineStatus::Deleted, None)?;
+                    self.history.set_quarantine_status(
+                        &record.id,
+                        QuarantineStatus::Deleted,
+                        None,
+                    )?;
                     let _ = remove_tree_no_follow(&item_dir);
                     return Ok(0);
                 }
@@ -367,13 +420,10 @@ impl<'a> QuarantineEngine<'a> {
     pub fn inspect(&self, id: &str) -> Result<Option<(QuarantineRecord, PathBuf)>> {
         Uuid::parse_str(id)
             .map_err(|_| PurgeError::InvalidInput(format!("invalid quarantine id: {id}")))?;
-        Ok(self
-            .history
-            .get_quarantine(id)?
-            .map(|record| {
-                let payload = self.paths.quarantine_item_dir(id).join("payload");
-                (record, payload)
-            }))
+        Ok(self.history.get_quarantine(id)?.map(|record| {
+            let payload = self.paths.quarantine_item_dir(id).join("payload");
+            (record, payload)
+        }))
     }
 
     pub fn stats(&self) -> Result<QuarantineStats> {
@@ -394,16 +444,16 @@ impl<'a> QuarantineEngine<'a> {
     fn ensure_item_path(&self, item_dir: &Path) -> Result<()> {
         let root = std::fs::canonicalize(&self.paths.quarantine_dir)
             .map_err(|error| PurgeError::io(&self.paths.quarantine_dir, error))?;
-        let canonical = std::fs::canonicalize(item_dir)
-            .map_err(|error| PurgeError::io(item_dir, error))?;
+        let canonical =
+            std::fs::canonicalize(item_dir).map_err(|error| PurgeError::io(item_dir, error))?;
         if !canonical.starts_with(&root) || canonical == root {
             return Err(PurgeError::Safety(format!(
                 "quarantine item escapes quarantine root: {}",
                 item_dir.display()
             )));
         }
-        let metadata = std::fs::symlink_metadata(item_dir)
-            .map_err(|error| PurgeError::io(item_dir, error))?;
+        let metadata =
+            std::fs::symlink_metadata(item_dir).map_err(|error| PurgeError::io(item_dir, error))?;
         if metadata.file_type().is_symlink() || !metadata.is_dir() {
             return Err(PurgeError::Safety(format!(
                 "invalid quarantine item directory: {}",
@@ -414,8 +464,9 @@ impl<'a> QuarantineEngine<'a> {
     }
 
     fn write_sidecar(&self, item_dir: &Path, sidecar: &Sidecar) -> Result<()> {
-        let data = serde_json::to_vec_pretty(sidecar)
-            .map_err(|error| PurgeError::Message(format!("cannot serialize quarantine metadata: {error}")))?;
+        let data = serde_json::to_vec_pretty(sidecar).map_err(|error| {
+            PurgeError::Message(format!("cannot serialize quarantine metadata: {error}"))
+        })?;
         atomic_write(&item_dir.join("meta.json"), &data)
     }
 
@@ -425,9 +476,11 @@ impl<'a> QuarantineEngine<'a> {
     }
 
     fn mark_failed(&self, id: &str, item_dir: &Path, sidecar: &Sidecar, error: &PurgeError) {
-        let _ = self
-            .history
-            .set_quarantine_status(id, QuarantineStatus::Failed, Some(&error.to_string()));
+        let _ = self.history.set_quarantine_status(
+            id,
+            QuarantineStatus::Failed,
+            Some(&error.to_string()),
+        );
         let mut sidecar = sidecar.clone();
         sidecar.status = "failed".into();
         let _ = self.write_sidecar(item_dir, &sidecar);

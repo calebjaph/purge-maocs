@@ -7,10 +7,19 @@ pub fn render(report: &ReportBundle, include_paths: bool) -> String {
     let scan = &report.scan;
     let mut output = String::new();
     output.push_str("PURGE REPORT\n");
-    output.push_str(&format!("generated:       {}\n", format_local_rfc3339(&report.generated_at)));
+    output.push_str(&format!(
+        "generated:       {}\n",
+        format_local_rfc3339(&report.generated_at)
+    ));
     output.push_str(&format!("purge version:   {}\n", report.purge_version));
-    output.push_str(&format!("scan:            {}\n", format_local_rfc3339(&scan.generated_at)));
-    output.push_str(&format!("profile:         {} (deep={})\n", scan.profile, scan.deep));
+    output.push_str(&format!(
+        "scan:            {}\n",
+        format_local_rfc3339(&scan.generated_at)
+    ));
+    output.push_str(&format!(
+        "profile:         {} (deep={})\n",
+        scan.profile, scan.deep
+    ));
     output.push_str(&format!("duration:        {} ms\n", scan.duration_ms));
     output.push_str(&format!(
         "files scanned:   {} ({} directories)\n",

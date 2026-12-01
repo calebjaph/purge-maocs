@@ -7,9 +7,7 @@ pub fn save_last_scan(paths: &AppPaths, report: &crate::engine::ScanReport) -> R
     crate::util::fs::atomic_write(&paths.last_scan_file, &data)
 }
 
-pub fn load_last_scan(
-    paths: &AppPaths,
-) -> Result<Option<crate::engine::ScanReport>> {
+pub fn load_last_scan(paths: &AppPaths) -> Result<Option<crate::engine::ScanReport>> {
     if !paths.last_scan_file.exists() {
         return Ok(None);
     }

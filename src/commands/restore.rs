@@ -1,13 +1,13 @@
 use serde::Serialize;
 
+use crate::Context;
 use crate::cli::RestoreArgs;
 use crate::error::{PurgeError, Result};
-use crate::safety::quarantine::QuarantineEngine;
 use crate::safety::SafetyPolicy;
-use crate::storage::history::{History, OperationStatus, OperationTotals, QuarantineStatus};
+use crate::safety::quarantine::QuarantineEngine;
 use crate::storage::OperationLock;
-use crate::util::output::{terminal_width, Table};
-use crate::Context;
+use crate::storage::history::{History, OperationStatus, OperationTotals, QuarantineStatus};
+use crate::util::output::{Table, terminal_width};
 
 #[derive(Serialize)]
 struct RestoreReport {
@@ -29,6 +29,11 @@ pub fn run(context: &Context, args: RestoreArgs) -> Result<u8> {
             "--to can only be used with a single id".into(),
         ));
     }
+    let explicit_destination = args
+        .to
+        .as_deref()
+        .map(|path| crate::util::path::expand_path_in(path, &context.paths.home))
+        .transpose()?;
     if !context.paths.db_file.exists() {
         return Err(PurgeError::NotFound("quarantine is empty".into()));
     }
@@ -37,10 +42,7 @@ pub fn run(context: &Context, args: RestoreArgs) -> Result<u8> {
         history.list_quarantine(Some(QuarantineStatus::Quarantined))?
     } else {
         let id = args.id.as_deref().unwrap_or_default();
-        history
-            .get_quarantine(id)?
-            .into_iter()
-            .collect()
+        history.get_quarantine(id)?.into_iter().collect()
     };
     if records.is_empty() {
         if args.json {
@@ -60,12 +62,18 @@ pub fn run(context: &Context, args: RestoreArgs) -> Result<u8> {
         return Ok(0);
     }
     let _lock = OperationLock::acquire(&context.paths.operation_lock_file)?;
+    let _ = history.mark_all_running_interrupted();
     let operation = history.begin_operation("restore", None, None)?;
     let policy = SafetyPolicy::new(context.paths.home.clone(), &context.config);
     let engine = QuarantineEngine::new(&context.paths, &history, &policy, &context.config);
+    let _ = engine.recover_pending();
     let mut outcomes = Vec::new();
     for record in &records {
-        let destination = if args.all { None } else { args.to.as_deref() };
+        let destination = if args.all {
+            None
+        } else {
+            explicit_destination.as_deref()
+        };
         match engine.restore(&record.id, destination) {
             Ok(outcome) => outcomes.push(outcome),
             Err(error) => outcomes.push(crate::safety::RestoreOutcome {
@@ -115,7 +123,12 @@ pub fn run(context: &Context, args: RestoreArgs) -> Result<u8> {
         let mut table = Table::new(&["STATUS", "ID", "DESTINATION", "ERROR"]);
         for outcome in &report.outcomes {
             table.push(vec![
-                if outcome.restored { "restored" } else { "failed" }.to_string(),
+                if outcome.restored {
+                    "restored"
+                } else {
+                    "failed"
+                }
+                .to_string(),
                 outcome.id.chars().take(8).collect(),
                 outcome.destination.clone(),
                 outcome.error.clone().unwrap_or_default(),

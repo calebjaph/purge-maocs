@@ -4,6 +4,7 @@ use std::time::Duration;
 use indicatif::{ProgressBar, ProgressStyle};
 use serde::Serialize;
 
+use crate::Context;
 use crate::cli::CleanArgs;
 use crate::engine::classifier::Candidate;
 use crate::engine::cleaner::{self, CleanOptions, CleanOutcome};
@@ -11,11 +12,10 @@ use crate::engine::{self, ScanRequest};
 use crate::error::{PurgeError, Result};
 use crate::model::{CleanTarget, RiskLevel};
 use crate::safety::policy::SafetyPolicy;
-use crate::storage::history::{History, OperationStatus, OperationTotals};
 use crate::storage::OperationLock;
+use crate::storage::history::{History, OperationStatus, OperationTotals};
 use crate::util::bytes::format_bytes;
-use crate::util::output::{confirm_destructive, terminal_width, Table};
-use crate::Context;
+use crate::util::output::{Table, confirm_destructive, terminal_width};
 
 #[derive(Serialize)]
 struct CleanPlan {
@@ -65,7 +65,10 @@ pub fn run(context: &Context, args: CleanArgs) -> Result<u8> {
         ));
     }
 
-    let progress = spinner(args.json || context.output.quiet, "Scanning cleanup targets…");
+    let progress = spinner(
+        args.json || context.output.quiet,
+        "Scanning cleanup targets…",
+    );
     let cancel = crate::cancel_token();
     let mut progress_callback = |_entry: &crate::engine::scanner::WalkEntry| {};
     let mut request = ScanRequest {
@@ -80,14 +83,21 @@ pub fn run(context: &Context, args: CleanArgs) -> Result<u8> {
     let scan = engine::run(&mut request)?;
     progress.finish_and_clear();
     let report = scan.report;
-    crate::commands::common::save_last_scan(&context.paths, &report)?;
-    let mut candidates =
-        engine::candidates_for_target(&report.candidates, target, args.deep);
+    if !args.dry_run {
+        crate::commands::common::save_last_scan(&context.paths, &report)?;
+    }
+    let mut candidates = engine::candidates_for_target(&report.candidates, target, args.deep);
     if args.safe {
         candidates.retain(|candidate| candidate.risk_level == RiskLevel::Safe);
     }
-    let total_logical: u64 = candidates.iter().map(|candidate| candidate.logical_size).sum();
-    let total_allocated: u64 = candidates.iter().map(|candidate| candidate.allocated_size).sum();
+    let total_logical: u64 = candidates
+        .iter()
+        .map(|candidate| candidate.logical_size)
+        .sum();
+    let total_allocated: u64 = candidates
+        .iter()
+        .map(|candidate| candidate.allocated_size)
+        .sum();
     let plan = CleanPlan {
         generated_at: report.generated_at.clone(),
         target: target.to_string(),
@@ -137,7 +147,13 @@ pub fn run(context: &Context, args: CleanArgs) -> Result<u8> {
     }
     if candidates.is_empty() {
         if !args.json {
-            if report.summary.review_items > 0 && !args.deep {
+            if report.summary.high_items > 0 {
+                context.output.warn(&format!(
+                    "No cleanable candidates matched. {} HIGH item(s) ({} allocated) require quitting the related app or manual review.",
+                    report.summary.high_items,
+                    format_bytes(report.summary.high_allocated_bytes)
+                ));
+            } else if report.summary.review_items > 0 && !args.deep {
                 context.output.warn(
                     "No SAFE candidates matched. REVIEW items exist; inspect them with --dry-run --deep.",
                 );
@@ -185,7 +201,10 @@ pub fn run(context: &Context, args: CleanArgs) -> Result<u8> {
         }
     }
     let policy = SafetyPolicy::new(context.paths.home.clone(), &context.config);
-    let progress = spinner(args.json || context.output.quiet, "Cleaning selected items…");
+    let progress = spinner(
+        args.json || context.output.quiet,
+        "Cleaning selected items…",
+    );
     let mut clean_progress = |update: &cleaner::CleanProgress| {
         progress.set_message(format!(
             "{}/{} {}",
@@ -248,7 +267,10 @@ fn spinner(hidden: bool, message: &str) -> ProgressBar {
 fn print_plan(context: &Context, plan: &CleanPlan) {
     let output = &context.output;
     println!();
-    output.heading(&format!("PURGE  /  CLEAN PLAN  /  {}", plan.target.to_uppercase()));
+    output.heading(&format!(
+        "PURGE  /  CLEAN PLAN  /  {}",
+        plan.target.to_uppercase()
+    ));
     println!(
         "{} item(s)  ·  logical {}  ·  allocated {}  ·  {}",
         plan.selected,
@@ -261,7 +283,9 @@ fn print_plan(context: &Context, plan: &CleanPlan) {
         }
     );
     if plan.deep {
-        output.warn("Deep mode includes REVIEW items. Confirm that applications and projects are inactive.");
+        output.warn(
+            "Deep mode includes REVIEW items. Confirm that applications and projects are inactive.",
+        );
     }
     if plan.candidates.is_empty() {
         output.info("No candidates match this plan.");
@@ -370,7 +394,9 @@ fn clean_homebrew(context: &Context, args: &CleanArgs) -> Result<u8> {
     }
     if !args.json {
         println!();
-        context.output.heading("PURGE  /  HOMEBREW OFFICIAL CLEANUP");
+        context
+            .output
+            .heading("PURGE  /  HOMEBREW OFFICIAL CLEANUP");
         if let Some(path) = &info.path {
             println!("homebrew: {}", path.display());
         }
@@ -379,12 +405,23 @@ fn clean_homebrew(context: &Context, args: &CleanArgs) -> Result<u8> {
         }
     }
     let preview = crate::modules::homebrew::preview_cleanup()?;
+    let unused_preview = crate::modules::homebrew::unused_dependencies_preview().ok();
     if !args.json {
         println!();
         context.output.heading("brew cleanup -n (preview)");
         print!("{}", preview.stdout);
         if !preview.stderr.trim().is_empty() {
             eprintln!("{}", preview.stderr);
+        }
+        if let Some(unused) = &unused_preview
+            && unused.success
+            && !unused.stdout.trim().is_empty()
+        {
+            println!();
+            context
+                .output
+                .heading("brew autoremove -n (read-only dependency preview)");
+            print!("{}", unused.stdout);
         }
     }
     if args.dry_run || args.json {
@@ -393,6 +430,7 @@ fn clean_homebrew(context: &Context, args: &CleanArgs) -> Result<u8> {
                 "target": "homebrew",
                 "dry_run": true,
                 "preview": preview.stdout,
+                "unused_dependency_preview": unused_preview.as_ref().map(|output| output.stdout.clone()),
                 "commands": ["brew cleanup -n", "brew cleanup"],
             }))?;
         }
@@ -405,7 +443,9 @@ fn clean_homebrew(context: &Context, args: &CleanArgs) -> Result<u8> {
     }
     crate::platform::macos::permissions::require_not_root()?;
     if !args.yes
-        && !confirm_destructive("Run the official `brew cleanup` and remove old versions/downloads?")?
+        && !confirm_destructive(
+            "Run the official `brew cleanup` and remove old versions/downloads?",
+        )?
     {
         context.output.info("Cancelled. Nothing changed.");
         return Ok(130);
@@ -413,12 +453,19 @@ fn clean_homebrew(context: &Context, args: &CleanArgs) -> Result<u8> {
     let _lock = OperationLock::acquire(&context.paths.operation_lock_file)?;
     context.paths.ensure_layout()?;
     let history = History::open(&context.paths.db_file)?;
+    let _ = history.mark_all_running_interrupted();
     let operation = history.begin_operation("clean", Some("homebrew"), Some("brew cleanup"))?;
     let result = crate::modules::homebrew::run_cleanup();
     let totals = OperationTotals::default();
     match &result {
         Ok(output) if output.success => {
-            history.finish_operation(operation, OperationStatus::Completed, &totals, None, Some(&output.stdout))?;
+            history.finish_operation(
+                operation,
+                OperationStatus::Completed,
+                &totals,
+                None,
+                Some(&output.stdout),
+            )?;
             if !args.json {
                 println!("{}", context.output.success("Homebrew cleanup completed."));
                 println!("{}", output.stdout);
@@ -446,7 +493,13 @@ fn clean_homebrew(context: &Context, args: &CleanArgs) -> Result<u8> {
             })
         }
         Err(error) => {
-            history.finish_operation(operation, OperationStatus::Failed, &totals, Some(&error.to_string()), None)?;
+            history.finish_operation(
+                operation,
+                OperationStatus::Failed,
+                &totals,
+                Some(&error.to_string()),
+                None,
+            )?;
             Err(PurgeError::Message(error.to_string()))
         }
     }
@@ -468,10 +521,10 @@ fn clean_docker(context: &Context, args: &CleanArgs) -> Result<u8> {
             "Docker CLI is not installed".into(),
         ));
     }
-    if let Some(df) = &report.system_df {
-        if !args.json {
-            println!("{df}");
-        }
+    if let Some(df) = &report.system_df
+        && !args.json
+    {
+        println!("{df}");
     }
     for warning in &report.warnings {
         context.output.warn(warning);
@@ -511,7 +564,9 @@ fn clean_docker(context: &Context, args: &CleanArgs) -> Result<u8> {
                 "commands": rendered,
                 "dangling_images": report.dangling_images,
                 "stopped_containers": report.stopped_containers,
-                "volumes_not_pruned": report.volumes,
+                "unused_volumes_not_pruned": report.unused_volumes,
+                "all_volumes": report.volumes,
+                "custom_networks_not_pruned": report.networks,
             }))?;
         }
         return Ok(0);
@@ -528,11 +583,8 @@ fn clean_docker(context: &Context, args: &CleanArgs) -> Result<u8> {
     let _lock = OperationLock::acquire(&context.paths.operation_lock_file)?;
     context.paths.ensure_layout()?;
     let history = History::open(&context.paths.db_file)?;
-    let operation = history.begin_operation(
-        "clean",
-        Some("docker"),
-        Some(&rendered.join("; ")),
-    )?;
+    let _ = history.mark_all_running_interrupted();
+    let operation = history.begin_operation("clean", Some("docker"), Some(&rendered.join("; ")))?;
     let result = crate::modules::docker::run_cleanup(args.deep);
     match result {
         Ok(outputs) => {
@@ -543,7 +595,13 @@ fn clean_docker(context: &Context, args: &CleanArgs) -> Result<u8> {
                 OperationStatus::Completed
             };
             let totals = OperationTotals::default();
-            history.finish_operation(operation, status, &totals, None, Some(&rendered.join("; ")))?;
+            history.finish_operation(
+                operation,
+                status,
+                &totals,
+                None,
+                Some(&rendered.join("; ")),
+            )?;
             if args.json {
                 print_json(&serde_json::json!({
                     "target": "docker",

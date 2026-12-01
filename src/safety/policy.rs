@@ -2,9 +2,7 @@ use std::path::{Component, Path, PathBuf};
 
 use crate::config::Config;
 use crate::error::{PurgeError, Result};
-use crate::safety::protected_paths::{
-    is_git_worktree, protection_reason,
-};
+use crate::safety::protected_paths::{is_git_worktree, protection_reason};
 use crate::util::path::{has_symlink_component, normalize_lexically};
 
 #[derive(Debug, Clone)]
@@ -28,7 +26,11 @@ impl SafetyPolicy {
 
     /// Validates a destructive target against built-in protections and an
     /// explicit allowlist of cleaning roots.
-    pub fn validate_clean_target(&self, path: &Path, allowed_roots: &[PathBuf]) -> Result<ValidatedPath> {
+    pub fn validate_clean_target(
+        &self,
+        path: &Path,
+        allowed_roots: &[PathBuf],
+    ) -> Result<ValidatedPath> {
         self.validate_common(path)?;
         if !allowed_roots.is_empty()
             && !allowed_roots
@@ -48,22 +50,22 @@ impl SafetyPolicy {
         })?;
         let mut matched_root = false;
         for root in allowed_roots {
-            if let Ok(canonical_root) = std::fs::canonicalize(root) {
-                if canonical.starts_with(&canonical_root) {
-                    matched_root = true;
-                    if has_symlink_component(path, root).map_err(|error| {
-                        PurgeError::Safety(format!(
-                            "cannot inspect path components for {}: {error}",
-                            path.display()
-                        ))
-                    })? {
-                        return Err(PurgeError::Safety(format!(
-                            "symbolic link in cleaning path is not permitted: {}",
-                            path.display()
-                        )));
-                    }
-                    break;
+            if let Ok(canonical_root) = std::fs::canonicalize(root)
+                && canonical.starts_with(&canonical_root)
+            {
+                matched_root = true;
+                if has_symlink_component(path, root).map_err(|error| {
+                    PurgeError::Safety(format!(
+                        "cannot inspect path components for {}: {error}",
+                        path.display()
+                    ))
+                })? {
+                    return Err(PurgeError::Safety(format!(
+                        "symbolic link in cleaning path is not permitted: {}",
+                        path.display()
+                    )));
                 }
+                break;
             }
         }
         if !matched_root {
@@ -133,6 +135,44 @@ impl SafetyPolicy {
         Ok(normalized)
     }
 
+    /// Restoring to the exact recorded original may lie outside the home
+    /// (for example a user-writable system cache). It still cannot touch a
+    /// protected location or overwrite.
+    pub fn validate_restore_original(&self, path: &Path) -> Result<PathBuf> {
+        self.validate_nonexistent_common(path)?;
+        let normalized = normalize_lexically(path);
+        if let Some(reason) = protection_reason(&normalized, &self.home) {
+            return Err(PurgeError::Safety(reason));
+        }
+        if normalized.exists() {
+            return Err(PurgeError::Safety(format!(
+                "refusing to overwrite existing path: {}",
+                normalized.display()
+            )));
+        }
+        let parent = normalized
+            .parent()
+            .ok_or_else(|| PurgeError::Safety("restore destination has no parent".into()))?;
+        if !parent.is_dir() {
+            return Err(PurgeError::Safety(format!(
+                "restore parent directory does not exist: {}",
+                parent.display()
+            )));
+        }
+        if has_symlink_component(parent, Path::new("/")).map_err(|error| {
+            PurgeError::Safety(format!("cannot inspect restore parent: {error}"))
+        })? {
+            return Err(PurgeError::Safety(format!(
+                "symbolic link in restore parent path: {}",
+                parent.display()
+            )));
+        }
+        if let Some(reason) = self.exclusion_reason(&normalized) {
+            return Err(PurgeError::Safety(reason));
+        }
+        Ok(normalized)
+    }
+
     fn validate_nonexistent_common(&self, path: &Path) -> Result<()> {
         if !path.is_absolute() {
             return Err(PurgeError::Safety(format!(
@@ -160,8 +200,9 @@ impl SafetyPolicy {
 
     fn validate_common(&self, path: &Path) -> Result<()> {
         self.validate_nonexistent_common(path)?;
-        let metadata = std::fs::symlink_metadata(path)
-            .map_err(|error| PurgeError::Safety(format!("cannot inspect {}: {error}", path.display())))?;
+        let metadata = std::fs::symlink_metadata(path).map_err(|error| {
+            PurgeError::Safety(format!("cannot inspect {}: {error}", path.display()))
+        })?;
         if metadata.file_type().is_symlink() {
             return Err(PurgeError::Safety(format!(
                 "symbolic links are never cleaned directly: {}",
@@ -211,14 +252,18 @@ mod tests {
         let home = dir.path();
         let policy = policy(home);
         let allowed = vec![home.join("Library/Caches")];
-        assert!(policy
-            .validate_clean_target(&home.join("Library/Caches/../Documents/x"), &allowed)
-            .is_err());
+        assert!(
+            policy
+                .validate_clean_target(&home.join("Library/Caches/../Documents/x"), &allowed)
+                .is_err()
+        );
         std::fs::create_dir_all(home.join("Documents")).unwrap();
         std::fs::write(home.join("Documents/keep"), b"keep").unwrap();
-        assert!(policy
-            .validate_clean_target(&home.join("Documents/keep"), &allowed)
-            .is_err());
+        assert!(
+            policy
+                .validate_clean_target(&home.join("Documents/keep"), &allowed)
+                .is_err()
+        );
     }
 
     #[test]
@@ -230,9 +275,22 @@ mod tests {
         std::os::unix::fs::symlink(home.join("target"), home.join("Library/Caches/link")).unwrap();
         let policy = policy(home);
         let allowed = vec![home.join("Library/Caches")];
-        assert!(policy
-            .validate_clean_target(&home.join("Library/Caches/link"), &allowed)
-            .is_err());
+        assert!(
+            policy
+                .validate_clean_target(&home.join("Library/Caches/link"), &allowed)
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn restore_original_may_lie_outside_home() {
+        let home_dir = tempdir();
+        let external = tempdir();
+        let target = external.path().join("restored-cache");
+        std::fs::write(&target, b"x").unwrap();
+        std::fs::remove_file(&target).unwrap();
+        let policy = policy(home_dir.path());
+        assert!(policy.validate_restore_original(&target).is_ok());
     }
 
     #[test]

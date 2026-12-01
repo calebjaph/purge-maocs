@@ -71,7 +71,10 @@ impl ManifestRequirement {
                 parent.is_some_and(|parent| names.iter().any(|name| parent.join(name).is_file()))
             }
             Self::UnitFile(name) => unit.join(name).is_file(),
-            Self::UnitOrParentAny { unit_file, parent_any } => {
+            Self::UnitOrParentAny {
+                unit_file,
+                parent_any,
+            } => {
                 unit.join(unit_file).is_file()
                     || parent.is_some_and(|parent| {
                         parent_any.iter().any(|name| parent.join(name).is_file())
@@ -313,11 +316,7 @@ impl<'a> Classifier<'a> {
                 continue;
             };
             current.push(name);
-            if let Some(rule) = self
-                .artifacts
-                .iter()
-                .find(|rule| rule.dir_name == name)
-            {
+            if let Some(rule) = self.artifacts.iter().find(|rule| rule.dir_name == name) {
                 return Some((rule, current));
             }
         }
@@ -330,17 +329,18 @@ impl<'a> Classifier<'a> {
         let groups = std::mem::take(&mut self.groups);
         for (key, group) in groups {
             let unit = &key.unit;
-            if let Some(reason) = protection_reason(unit, &self.home) {
-                skipped.push(format!("{}: {reason}", display(unit)));
+            if protection_reason(unit, &self.home).is_some() {
+                // These are expected protections, not scan failures.
                 continue;
             }
             if self
                 .config
                 .excluded_paths(&self.home)
                 .iter()
-                .any(|excluded| unit == excluded || unit.starts_with(excluded) || excluded.starts_with(unit))
+                .any(|excluded| {
+                    unit == excluded || unit.starts_with(excluded) || excluded.starts_with(unit)
+                })
             {
-                skipped.push(format!("{}: excluded by configuration", display(unit)));
                 continue;
             }
             let metadata = match std::fs::symlink_metadata(unit) {
@@ -351,11 +351,9 @@ impl<'a> Classifier<'a> {
                 }
             };
             if metadata.file_type().is_symlink() {
-                skipped.push(format!("{}: symbolic link", display(unit)));
                 continue;
             }
             if group.requires_dir && !metadata.is_dir() {
-                skipped.push(format!("{}: artifact is not a directory", display(unit)));
                 continue;
             }
             let observed = group.unit_identity.as_ref();
@@ -364,14 +362,17 @@ impl<'a> Classifier<'a> {
                 skipped.push(format!("{}: changed during scan", display(unit)));
                 continue;
             }
-            if !group.unit_kind.is_some_and(|kind| kind != EntryKind::Symlink) {
+            if !group
+                .unit_kind
+                .is_some_and(|kind| kind != EntryKind::Symlink)
+            {
                 skipped.push(format!("{}: unit was not observed safely", display(unit)));
                 continue;
             }
-            if let Some(requirement) = &group.manifest {
-                if !requirement.satisfied_by(unit) {
-                    continue;
-                }
+            if let Some(requirement) = &group.manifest
+                && !requirement.satisfied_by(unit)
+            {
+                continue;
             }
             if group.target == CleanTarget::Leftovers && group.leftover {
                 let Some(index) = self.applications else {
@@ -427,7 +428,14 @@ impl<'a> Classifier<'a> {
             }
             if !group.process_checks.is_empty() {
                 if let Some(process) = self.processes.matched(&group.process_checks) {
-                    risk = risk.max(RiskLevel::Review);
+                    // Active browsers and Xcode are a corruption risk even in
+                    // deep mode; package-manager activity is REVIEW because it
+                    // is often short-lived and still rechecked via lsof.
+                    if group.id.starts_with("browser.") || group.id.starts_with("xcode.") {
+                        risk = RiskLevel::High;
+                    } else {
+                        risk = risk.max(RiskLevel::Review);
+                    }
                     confidence = confidence.saturating_sub(20);
                     evidence.push(format!(
                         "related process is running: {} (pid {})",
@@ -440,9 +448,7 @@ impl<'a> Classifier<'a> {
                     ));
                 }
             }
-            if group.owners.len() > 1
-                || group.owners.iter().any(|uid| *uid != self.current_uid)
-            {
+            if group.owners.len() > 1 || group.owners.iter().any(|uid| *uid != self.current_uid) {
                 risk = risk.max(RiskLevel::Review);
                 confidence = confidence.saturating_sub(10);
                 evidence.push("mixed ownership; elevated permissions may be required".into());
@@ -459,10 +465,7 @@ impl<'a> Classifier<'a> {
             {
                 format!("{}. Related application is active.", group.reason)
             } else if group.min_age_days > 0 && age < group.min_age_days {
-                format!(
-                    "{}. Recently used; review before cleaning.",
-                    group.reason
-                )
+                format!("{}. Recently used; review before cleaning.", group.reason)
             } else {
                 group.reason.clone()
             };
@@ -498,6 +501,7 @@ impl<'a> Classifier<'a> {
         (candidates, skipped)
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn build_candidate(
         &self,
         group: GroupAccumulator,
@@ -726,6 +730,9 @@ mod tests {
         }
         let (candidates, _) = classifier.finalize();
         assert_eq!(candidates.len(), 1);
-        assert_eq!(candidates[0].path, home.join("Library/Caches/com.example.old"));
+        assert_eq!(
+            candidates[0].path,
+            home.join("Library/Caches/com.example.old")
+        );
     }
 }

@@ -4,4 +4,4 @@ pub mod filesystem;
 pub mod permissions;
 pub mod processes;
 
-pub use filesystem::{statfs, FsStats};
+pub use filesystem::{FsStats, statfs};
